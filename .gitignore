@@ -154,6 +154,7 @@ backups/
 history.jsonl
 release/
 build-demo/
+build-snapshot/
 *.log
 *.tgz
 .env*

@@ -19,7 +19,8 @@
     "start": "node server.js",
     "test": "node tests/run.js",
     "test:local": "node tests/smoke.js && node tests/sync-check.js && node tests/track-check.js",
-    "build:demo": "node scripts/build-demo.js"
+    "build:demo": "node scripts/build-demo.js",
+    "build:snapshot": "node scripts/build-snapshot.js"
   },
   "engines": {
     "node": ">=18"

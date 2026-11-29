@@ -11,6 +11,8 @@
 (function () {
   const DEMO = /[?&]demo=1/.test(location.search) || window.__DEMO__ === true;
   if (!DEMO) return;
+  // 快照模式（build:snapshot 产物）：数据源为本地真实项目记忆的时点备份，其余演示语义一致
+  const SNAP = window.__DEMO_SNAPSHOT__ === true;
 
   const STORE_KEY = 'pbw-demo-v1';
   const TODAY = () => {
@@ -305,7 +307,7 @@
         config: clone(store.config),
         projects: store.config.projects.map(p => projectState(p.id)),
         tasks: clone(store.tasks.filter(t => t.status === 'pending' && t.task)),
-        track: { autoWatch: false, watchDirs: [], warnings: ['演示模式：无本地文件系统，自动感知不可用'] },
+        track: { autoWatch: false, watchDirs: [], warnings: [SNAP ? '快照模式：无本地文件系统，自动感知不可用' : '演示模式：无本地文件系统，自动感知不可用'] },
         serverTime: new Date().toISOString()
       };
     }
@@ -441,15 +443,22 @@
     const bar = document.querySelector('.topbar');
     if (!bar || document.getElementById('btn-demo-reset')) return;
     const actions = '<span class="demo-actions">' +
-      '<span class="badge ro demo-badge" title="静态演示：数据为脱敏虚构示例，改动仅保存在本机浏览器，不影响任何真实项目">演示模式</span>' +
-      '<button id="btn-demo-reset" class="btn ghost" title="清空本机演示改动，恢复初始示例数据">' +
+      '<span class="badge ro demo-badge" title="' + (SNAP
+        ? '快照模式：本地真实项目记忆的时点备份，改动仅保存在本机浏览器，不会写回真实文件'
+        : '静态演示：数据为脱敏虚构示例，改动仅保存在本机浏览器，不影响任何真实项目') + '">' +
+      (SNAP ? '快照模式' : '演示模式') + '</span>' +
+      '<button id="btn-demo-reset" class="btn ghost" title="' + (SNAP
+        ? '清空本机快照改动，恢复初始快照数据'
+        : '清空本机演示改动，恢复初始示例数据') + '">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 4v6h6"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>' +
       '<span>重置数据</span></button></span>';
     const brand = bar.querySelector('.brand');
     if (brand) brand.insertAdjacentHTML('afterend', actions);
     else bar.insertAdjacentHTML('beforeend', actions);
     document.getElementById('btn-demo-reset').addEventListener('click', () => {
-      if (!confirm('重置演示数据？\n将清除本机保存的演示改动，恢复到初始示例。')) return;
+      if (!confirm(SNAP
+        ? '重置快照数据？\n将清除本机保存的快照改动，恢复到构建时的快照。'
+        : '重置演示数据？\n将清除本机保存的演示改动，恢复到初始示例。')) return;
       localStorage.removeItem(STORE_KEY);
       location.reload();
     });
