@@ -47,14 +47,15 @@ bdesk skill                        # 按 agent（默认 workbuddy）安装协作
 
 ### 内置适配器
 
-| Agent | 项目级技能目录 | 默认记忆目录 |
-|---|---|---|
-| workbuddy | `.workbuddy/skills/` | `.workbuddy/memory/` |
-| trae | `.trae-cn/skills/`（国内版实测） | 用户级 `.trae-cn/memory/projects/<项目key>/`（项目 key 由 Trae 按项目路径生成；跨项目偏好在其同级 `user_profile.md`） |
-| dsh | `.dsh/skills/` | **留空 = 记忆目录即项目记忆根** |
-| claude | `.claude/skills/` | 用户级 `~/.claude/projects/<项目key>/memory/`（自动记忆，项目 key 由 git 仓库路径编码生成） |
-| codex | `.codex/skills/` | 用户级 `~/.codex/memories/`（Codex Memories 生成层） |
+| Agent | 项目级技能目录 | 默认记忆目录 | 派发命令（headless） |
+|---|---|---|---|
+| workbuddy | `.workbuddy/skills/` | `.workbuddy/memory/` | 无公开 headless CLI，留空 |
+| trae | `.trae-cn/skills/`（国内版实测） | 用户级 `.trae-cn/memory/projects/<项目key>/`（项目 key 由 Trae 按项目路径生成；跨项目偏好在其同级 `user_profile.md`） | 无公开 headless CLI，留空 |
+| dsh | `.dsh/skills/` | **留空 = 记忆目录即项目记忆根** | 无文档化 stdin，留空 |
+| claude | `.claude/skills/` | 用户级 `~/.claude/projects/<项目key>/memory/`（自动记忆，项目 key 由 git 仓库路径编码生成） | `claude -p < {{PROMPT_FILE}}` |
+| codex | `.codex/skills/` | 用户级 `~/.codex/memories/`（Codex Memories 生成层） | `codex exec --sandbox workspace-write - < {{PROMPT_FILE}}`（Windows 支持实验性） |
 
+> claude / codex 派发默认绕过交互授权（改动自动生效），请仅在可信项目开启 `autoDispatch`；codex 需 workspace-write 沙箱写文件。
 > **dsh 记忆路径随记忆插件**，无固定值——建项目时把「记忆根 memoryRoot」指到所用插件的实际记忆目录（含项目外路径均可）：dsh-memory-palace 为项目内 `.deepseek-harness/`、dsh-persist 为 `~/.dsh-memory/projects/<key>/`、dsh-workspace-memories 默认 `~/.dsh/workspace-memory/<工作区>/`（可配置为项目内 `.dsh/memory/`）。`syncFile` 需与插件记忆文件名一致（如 dsh-persist 为 `memory.md`）。
 > 已安装的旧版 skill 副本升级模板后需 `bdesk skill --force`（用户级加 `--global`）刷新。
 
@@ -97,6 +98,36 @@ bdesk skill                        # 按 agent（默认 workbuddy）安装协作
 
 `priority` = `P0`~`P3`；`status` = `todo` / `doing` / `done` / `removed`；`updated` 为 `YYYY-MM-DD`。页面改动即时写回该文件，并在 `MEMORY.md` 维护状态镜像、当日日志追加决策留痕。
 
+## 任务卡派发
+
+任务卡（改造项新增或状态转「进行中」时生成）除了手动「复制指令」粘贴到 Agent 会话，还支持配置命令模板后由工作台直接派发给对应 Agent 执行：
+
+**1. 适配器配置派发命令**：「Agent 配置」→ 对应适配器卡片的 `dispatchCommand` 字段，填命令模板。占位符在执行时替换：
+
+| 占位符 | 说明 |
+|---|---|
+| `{{PROMPT_FILE}}` | **必含**。任务卡 prompt 临时文件的完整路径，指令内容全在里面 |
+| `{{PROJECT_ROOT}}` | 可选。项目代码根目录 |
+| `{{MEMORY_DIR}}` | 可选。项目记忆目录 |
+
+命令须用 Agent 的 headless（非交互）模式执行，从文件读取指令（重定向最稳），例如：
+
+```bash
+claude -p < {{PROMPT_FILE}}
+```
+
+留空 = 该适配器不支持派发（如 workbuddy 无 headless CLI），任务卡仅生成待手动复制；非空时保存校验必须包含 `{{PROMPT_FILE}}`。
+
+**2. 项目开启自动派发**：项目卡勾选「自动派发 autoDispatch」。**默认关闭**——自动派发等于授权 Agent 无人值守改代码，必须显式 opt-in；适配器未配置派发命令时无法开启。
+
+**3. 运行时行为**（无需配置，均为默认）：
+
+- 派发进程在项目根目录执行，每项目同时最多 1 个，后续任务卡排队；
+- 超时 30 分钟强杀进程树；
+- prompt 与 stdout/stderr 落数据目录 `dispatch-logs/`，任务卡「派发日志」可直接查看；
+- 退出码 0 → 任务卡置「已派发」；失败或超时 → 回退待派发并显示原因，可重试；
+- Agent 把清单条目改为 `done` 后，对应任务卡自动关闭。
+
 ## 跨平台
 
 支持 Windows / Linux / macOS，Node ≥ 18；CI 用 3 个系统 × 4 个 Node 版本（18 / 20 / 22 / 24）跑同一套 95 项回归。
@@ -138,7 +169,7 @@ npm run test:local         # 等价于依次跑 tests/smoke.js、sync-check.js�
 |---|---|
 | 切换项目 | 左侧项目栏单击；双击项目卡片进入编辑 |
 | 项目配置 | 顶部「项目配置」按钮，填 `projectRoot` / `memoryRoot` / Agent 适配器（支持 `~/` 路径） |
-| 配置其他 Agent | 顶部「Agent 配置」→ 抽屉右上角「新增适配器」；每个适配器卡片独立编辑，头部「保存」仅提交该卡片且抽屉保持打开，点卡片头部可收起/展开；删除卡片「×」二次确认（被项目占用或仅剩一个时不可删）→ 填 `memoryDir` / `backlogFile` / `contextFiles` / `syncFile` / `dailyFile` / `skillDir`（技能根目录名，配置后可 `bdesk skill --agent <名字>` 安装，留空不支持），再到项目里选它 |
+| 配置其他 Agent | 顶部「Agent 配置」→ 抽屉右上角「新增适配器」；每个适配器卡片独立编辑，头部「保存」仅提交该卡片且抽屉保持打开，点卡片头部可收起/展开；删除卡片「×」二次确认（被项目占用或仅剩一个时不可删，未保存的新增卡直接移除）→ 填 `memoryDir` / `backlogFile` / `contextFiles` / `syncFile` / `dailyFile` / `skillDir`（技能根目录名，配置后可 `bdesk skill --agent <名字>` 安装，留空不支持）/ `dispatchCommand`，再到项目里选它 |
 | 新增改造项 | 表格上方填标题、优先级、说明 →「添加」 |
 | 改优先级 / 状态 / 文案 | 表格内下拉或输入框，失焦即保存并写回 |
 | 删除改造项 | 「移除」= 标记 `removed` 保留决策记录；「×」= 彻底删除（二次确认，有写前备份） |
@@ -146,5 +177,5 @@ npm run test:local         # 等价于依次跑 tests/smoke.js、sync-check.js�
 | 记忆速览 | 右侧展示 `MEMORY.md` 全文、近期日志标题与末尾内容；「同步」按钮按当前清单校准一次 |
 | 自动感知 | 记忆目录文件变化自动刷新看板（SSE 主通道 + 10 秒轮询兜底）；正在表格输入时不会打断 |
 | 漂移提示 | 表格上方提示条显示「清单与镜像一致 / 待校准 / 无基线」，可一键校准 |
-| 待派发任务卡 | 新增或状态转「进行中」时生成；点「复制指令」粘贴到 Agent 会话，「完成」关闭任务卡 |
+| 待派发任务卡 | 新增或状态转「进行中」时生成；点「复制指令」粘贴到 Agent 会话，「完成」关闭任务卡；配置了派发命令的适配器可自动执行（见下方「任务卡派发」），任务卡带派发状态徽标与「立即派发」「派发日志」操作 |
 | 跟踪设置 | 顶部「跟踪」→ 三个开关 + 当前监听目录数与告警 |
