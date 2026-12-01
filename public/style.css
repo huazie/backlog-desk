@@ -516,6 +516,17 @@ select.cell-sel {
 .pri-tag[data-p="P1"] { color: var(--p1); border-color: var(--p1); }
 .pri-tag[data-p="P2"] { color: var(--p2); border-color: var(--p2); }
 .pri-tag[data-p="P3"] { color: var(--p3); border-color: var(--p3); }
+.dst { font-size: 11px; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--border); color: var(--text-2); }
+.dst[data-ds="queued"] { color: var(--text-2); border-color: var(--border-strong); background: var(--surface-2); }
+.dst[data-ds="dispatching"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.dst[data-ds="failed"] { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
+.task-err { display: block; color: var(--danger); font-size: 11px; line-height: 1.5; margin-top: 2px; }
+.dispatch-log {
+  width: 100%; margin: 0 0 8px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
+  color: var(--text-2); font-family: var(--mono); font-size: 11px; line-height: 1.5;
+  max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+}
 .task-tip { margin-top: 10px; color: var(--text-3); font-size: 11px; line-height: 1.6; }
 .form .ck, .agent-body .ck {
   display: flex; align-items: flex-start; gap: 10px;

@@ -112,7 +112,7 @@ async function commit(url, method, body, msg) {
     await loadState(false);
     await loadMemory();
     const s = r.sync;
-    const taskTip = r.task ? ' · 已生成待派发任务卡' : '';
+    const taskTip = r.task ? (activeProject()?.dispatch?.auto ? ' · 已生成任务卡并自动派发' : ' · 已生成待派发任务卡') : '';
     if (s?.warning) toast(`${msg}，但记忆同步失败：${s.warning}`, 'err');
     else if (s?.enabled && s.files?.length) toast(`${msg} · 已同步${s.context ? '长期笔记 + ' : ''}当天日志${taskTip}`);
     else toast(msg + taskTip);
@@ -375,23 +375,34 @@ function renderTrackBar() {
   if (btn) btn.addEventListener('click', () => $('#btn-resync').click());
 }
 
+const DISPATCH_STATE_LABEL = { queued: '排队中', dispatching: '派发中', failed: '派发失败' };
+
 function renderTasks() {
   const panel = $('#task-panel');
   const tasks = activeTasks();
   if (!tasks.length) { panel.hidden = true; return; }
   panel.hidden = false;
   $('#task-count').textContent = tasks.length + ' 张';
+  const supported = !!activeProject()?.dispatch?.supported;
   $('#task-list').innerHTML = tasks.map(t => {
     const k = t.task || {};
+    const ds = t.dispatchState || '';
+    const busy = ds === 'queued' || ds === 'dispatching';
+    const stTag = ds ? `<span class="dst" data-ds="${esc(ds)}">${DISPATCH_STATE_LABEL[ds] || ds}</span>` : '';
+    const err = ds === 'failed' ? `<span class="task-err">${esc(t.dispatchError || '派发失败，可重试')}</span>` : '';
     return `<div class="task-item" data-id="${esc(t.id)}">
       <span class="pri-tag" data-p="${esc(k.priority)}">${esc(k.priority)}</span>
       <div class="task-meta">
         <b>#${esc(k.itemId)} ${esc(k.title)}</b>
-        <span class="mono">${esc(t.project)} · ${esc(k.status === 'doing' ? '进行中' : '待办')} · ${esc(t.localTime || '')}</span>
+        <span class="mono">${esc(t.project)} · ${esc(k.status === 'doing' ? '进行中' : '待办')} · ${esc(t.localTime || '')}${stTag ? ' · ' + stTag : ''}</span>
+        ${err}
       </div>
       <button type="button" class="btn ghost" data-task="copy">复制指令</button>
+      ${supported && !busy ? '<button type="button" class="btn ghost" data-task="dispatch">立即派发</button>' : ''}
+      ${t.logFile ? '<button type="button" class="btn ghost" data-task="log">派发日志</button>' : ''}
       <button type="button" class="btn ghost" data-task="done">完成</button>
-    </div>`;
+    </div>
+    <pre class="dispatch-log" hidden data-log="${esc(t.id)}"></pre>`;
   }).join('');
 }
 
@@ -421,6 +432,8 @@ function connectEvents() {
         else if (d.calibrated) toast('检测到 Agent 改动清单 · 已刷新并自动校准镜像与日志');
         else toast('检测到 Agent 改动清单 · 已刷新（未自动校准）');
       }).catch(err => toast(err.message, 'err'));
+    } else if (d.type === 'change' && d.dispatch) {
+      loadState(false).catch(() => {}); // 派发状态变化（排队/派发中/完成/失败）：静默刷新任务卡
     } else if (d.type === 'warning') {
       toast(d.message, 'err');
     }
@@ -681,6 +694,25 @@ $('#task-list').addEventListener('click', async e => {
   const id = b.closest('.task-item')?.dataset.id;
   const t = S.tasks.find(x => x.id === id);
   if (!t) return;
+  if (b.dataset.task === 'dispatch') {
+    try {
+      const r = await api('/api/tasks/' + encodeURIComponent(id) + '/dispatch', 'POST', {});
+      await loadState(false);
+      toast(r.queued ? '已加入派发队列（该项目有派发进行中）' : '已开始派发，可在「派发日志」看进程输出');
+    } catch (err) { toast(err.message, 'err'); }
+    return;
+  }
+  if (b.dataset.task === 'log') {
+    const pre = $('#task-list').querySelector(`pre[data-log="${CSS.escape(id)}"]`);
+    if (!pre) return;
+    if (!pre.hidden) { pre.hidden = true; return; }
+    try {
+      const r = await api('/api/tasks/' + encodeURIComponent(id) + '/log');
+      pre.textContent = r.log || '(暂无派发日志输出)';
+      pre.hidden = false;
+    } catch (err) { toast(err.message, 'err'); }
+    return;
+  }
   if (b.dataset.task === 'copy') {
     if (navigator.clipboard?.writeText) {
       try {
