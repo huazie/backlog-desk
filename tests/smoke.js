@@ -271,6 +271,102 @@ async function mtimeOf(id) {
     fs.rmSync(tmpSkills, { recursive: true, force: true });
   }
 
+  // ---- 任务卡派发引擎（#9）：自动派发 / 失败回退 / 超时强杀 / 单飞排队 ----
+  // 用 node -e 充当跨平台假 Agent CLI；argv[1] = {{PROMPT_FILE}} 展开后的临时 prompt 文件路径
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const stateTasks = async () => (await req('/api/state')).data.tasks;
+  // 派发是异步 spawn 且 dispatched 卡会离开 pending 列表：直接读 history.jsonl 取该条目最新任务卡
+  function readCard(itemId) {
+    if (!HISTORY || !fs.existsSync(HISTORY)) return null;
+    let card = null;
+    for (const line of fs.readFileSync(HISTORY, 'utf8').split(/\r?\n/).filter(Boolean)) {
+      try {
+        const e = JSON.parse(line);
+        if (e.task && String(e.task.itemId) === String(itemId)) card = e;
+      } catch (_) { /* 忽略脏行 */ }
+    }
+    return card;
+  }
+  async function pollCard(itemId, pred, timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const card = readCard(itemId);
+      if (card && pred(card)) return card;
+      await wait(250);
+    }
+    return readCard(itemId);
+  }
+  const DISP_PROJECT = 'hexo-theme-diversity';
+  const LOG_DIR = path.join(DATA, 'dispatch-logs');
+  async function addDispatchItem(title) {
+    const mt = await mtimeOf(DISP_PROJECT);
+    const r = await req(`/api/items/${DISP_PROJECT}`, 'POST', { title, priority: 'P2', expectedMtime: mt });
+    return { r, itemId: r.data.items[r.data.items.length - 1].id, mtime: r.data.mtime };
+  }
+  async function removeDispatchItem(itemId) {
+    const mt = await mtimeOf(DISP_PROJECT);
+    await req(`/api/items/${DISP_PROJECT}/${itemId}`, 'DELETE', { hard: true, expectedMtime: mt });
+  }
+  async function runDispatchCase(name, cmd, timeoutMs, pred, checkFn) {
+    const dcfg = JSON.parse(JSON.stringify(cfg));
+    dcfg.agents.workbuddy.dispatchCommand = cmd;
+    dcfg.dispatchTimeout = timeoutMs;
+    dcfg.autoTask = true; dcfg.autoWatch = false; dcfg.syncToMemory = false;
+    dcfg.projects[0].autoDispatch = true;
+    await req('/api/config', 'PUT', { config: dcfg });
+    const { r, itemId } = await addDispatchItem(`派发回归 ${name}`);
+    check(`${name} 新增条目生成任务卡并自动派发`,
+      r.status === 200 && r.data.task === true, JSON.stringify(r.data.error || ''));
+    const card = await pollCard(itemId, pred);
+    check(`${name} 派发终态符合预期`, !!card && checkFn(card),
+      JSON.stringify({ dispatchState: card && card.dispatchState, dispatchError: card && card.dispatchError }));
+    await removeDispatchItem(itemId);
+  }
+
+  try {
+    await runDispatchCase('TC-029', 'node -e "require(\'fs\').accessSync(process.argv[1])" {{PROMPT_FILE}}',
+      null, c => c.status === 'dispatched' || c.dispatchState === 'dispatched',
+      c => c.status === 'dispatched' && c.dispatchState === 'dispatched' && c.exitCode === 0 &&
+        fs.existsSync(path.join(LOG_DIR, `${c.id}.log`)));
+    await runDispatchCase('TC-030', 'node -e "process.exit(2)" {{PROMPT_FILE}}',
+      null, c => c.status === 'pending' && c.dispatchState === 'failed',
+      c => c.status === 'pending' && c.dispatchState === 'failed' && c.exitCode === 2 &&
+        /可重试/.test(c.dispatchError || ''));
+    await runDispatchCase('TC-031', 'node -e "setTimeout(function(){process.exit(0)}, 5000)" {{PROMPT_FILE}}',
+      800, c => c.status === 'pending' && c.dispatchState === 'failed',
+      c => c.status === 'pending' && c.dispatchState === 'failed' && /超时/.test(c.dispatchError || ''));
+
+    // 单飞排队：长任务占住项目派发通道时，第二张卡进入队列顺序执行
+    const qcfg = JSON.parse(JSON.stringify(cfg));
+    qcfg.agents.workbuddy.dispatchCommand = 'node -e "setTimeout(function(){process.exit(0)}, 3000)" {{PROMPT_FILE}}';
+    qcfg.autoTask = true; qcfg.autoWatch = false; qcfg.syncToMemory = false;
+    qcfg.projects[0].autoDispatch = true;
+    await req('/api/config', 'PUT', { config: qcfg });
+    const a = await addDispatchItem('派发回归 TC-032-A');
+    await pollCard(a.itemId, c => c.dispatchState === 'dispatching');
+    const b = await addDispatchItem('派发回归 TC-032-B');
+    const bCard0 = (await stateTasks()).find(t => t.task.itemId === b.itemId);
+    // queued = 排队等待；dispatching = 首张完成后已接力派发（机器空闲时 3s 假任务窗口内即可转入）。
+    // 两者都证明 B 未与 A 并发执行，顺序派发语义成立；并发终局由 TC-033 验证
+    check('TC-032 第二张卡在首张派发中时进入队列',
+      a.r.status === 200 && b.r.status === 200 && bCard0 &&
+      (bCard0.dispatchState === 'queued' || bCard0.dispatchState === 'dispatching'),
+      JSON.stringify({ bState: bCard0 && bCard0.dispatchState }));
+    // 轮询预算放宽到 30s：机器高负载时 node 启动 + 3s 假任务 + 队列接力可能超过默认 15s
+    const bCard = await pollCard(b.itemId, c => c.status === 'dispatched', 30000);
+    check('TC-033 排队卡在首张完成后顺序派发成功',
+      !!bCard && bCard.status === 'dispatched' && bCard.dispatchState === 'dispatched',
+      JSON.stringify({ dispatchState: bCard && bCard.dispatchState }));
+    await removeDispatchItem(a.itemId);
+    await removeDispatchItem(b.itemId);
+    const stD = (await req('/api/state')).data.projects.find(p => p.id === DISP_PROJECT);
+    check('TC-034 projectState 暴露派发能力字段（supported/auto）',
+      stD?.dispatch?.supported === true && stD.dispatch.auto === true,
+      JSON.stringify(stD?.dispatch));
+  } finally {
+    await req('/api/config', 'PUT', { config: cfg }); // 还原配置，不影响后续与清理
+  }
+
   const failed = results.filter(x => !x.ok).length;
   console.log(`\n结果：${results.length - failed}/${results.length} 通过`);
   await cleanup();

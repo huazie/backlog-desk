@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 
 const PKG_DIR = __dirname;
 const PUBLIC_DIR = path.join(PKG_DIR, 'public');
@@ -357,6 +358,109 @@ function taskFor(cfg, p, action, it, before) {
     memoryDir: memoryDirOf(cfg, p), backlogFile: agentOf(cfg, p).backlogFile,
     prompt: buildTaskPrompt(cfg, p, it)
   };
+}
+
+/* ---------- 任务卡派发引擎（spawn Agent CLI，单飞 + 超时 + 日志留痕） ---------- */
+
+const runningDispatch = new Map(); // projectId → { eventId, child, startedAt }
+const dispatchQueue = new Map();   // projectId → [eventId, ...] 顺序排队，每项目同时最多 1 个派发进程
+const dispatchLogDir = () => path.join(ctx.dataDir, 'dispatch-logs');
+const dispatchTimeoutMs = cfg => (Number(cfg.dispatchTimeout) > 0 ? Number(cfg.dispatchTimeout) : 30 * 60 * 1000);
+const dispatchSupported = (cfg, p) => !!String(agentOf(cfg, p).dispatchCommand || '').trim();
+
+function patchCard(eventId, patch) {
+  const events = readEvents();
+  const e = events.find(x => x.id === eventId);
+  if (!e) return null;
+  Object.assign(e, patch);
+  fs.writeFileSync(historyFile(), events.map(x => JSON.stringify(x)).join('\n') + '\n', 'utf8');
+  broadcast({ type: 'change', project: e.project, source: 'workbench', dispatch: true });
+  return e;
+}
+
+function killTree(child) {
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    } else if (child.pid) {
+      process.kill(-child.pid, 'SIGKILL'); // POSIX detached 建立的进程组，整树终止
+    }
+  } catch (_) { /* 进程可能已自行退出 */ }
+}
+
+function runDispatch(projectId, eventId) {
+  const cfg = loadConfig();
+  const p = projectOf(cfg, projectId);
+  const event = readEvents().find(x => x.id === eventId);
+  if (!event || !event.task || event.dispatchState === 'dispatching') {
+    return { skipped: true };
+  }
+  const promptFile = path.join(dispatchLogDir(), `${eventId}.prompt.md`);
+  fs.mkdirSync(dispatchLogDir(), { recursive: true });
+  fs.writeFileSync(promptFile, String(event.task.prompt || ''), 'utf8');
+  const cmd = String(agentOf(cfg, p).dispatchCommand).trim()
+    .replace(/\{\{PROMPT_FILE\}\}/g, promptFile)
+    .replace(/\{\{PROJECT_ROOT\}\}/g, p.projectRoot)
+    .replace(/\{\{MEMORY_DIR\}\}/g, memoryDirOf(cfg, p));
+  const logFile = path.join(dispatchLogDir(), `${eventId}.log`);
+  const startedAt = Date.now();
+  // POSIX detached + 进程组：超时可整树击杀；Windows 走 taskkill /T /F
+  const child = spawn(cmd, {
+    shell: true, cwd: p.projectRoot,
+    detached: process.platform !== 'win32',
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  const out = fs.createWriteStream(logFile);
+  child.stdout.pipe(out);
+  child.stderr.pipe(out);
+  runningDispatch.set(projectId, { eventId, child, startedAt });
+  patchCard(eventId, { dispatchState: 'dispatching', startedAt: new Date(startedAt).toISOString(), logFile, dispatchError: null });
+  appendEvent(projectId, 'dispatch-start', { itemId: event.task.itemId, cmd }, { status: 'logged' });
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; killTree(child); }, dispatchTimeoutMs(cfg));
+  child.on('close', (code, signal) => {
+    clearTimeout(timer);
+    out.end();
+    runningDispatch.delete(projectId);
+    const duration = Math.round((Date.now() - startedAt) / 1000);
+    if (!timedOut && code === 0) {
+      patchCard(eventId, { status: 'dispatched', dispatchState: 'dispatched', exitCode: 0, duration, closedAt: nowText() });
+      appendEvent(projectId, 'dispatch-done', { itemId: event.task.itemId, exitCode: 0, duration, logFile }, { status: 'logged' });
+    } else {
+      const tmo = dispatchTimeoutMs(cfg);
+      const tmoText = tmo >= 60000 ? `${Math.round(tmo / 60000)} 分钟` : `${Math.round(tmo / 1000)} 秒`;
+      const error = timedOut
+        ? `派发超时（超过 ${tmoText}），已强杀进程树，可重试`
+        : `派发进程异常退出（退出码 ${code}${signal ? `，信号 ${signal}` : ''}），详见派发日志，可重试`;
+      patchCard(eventId, { status: 'pending', dispatchState: 'failed', exitCode: code, duration, dispatchError: error });
+      appendEvent(projectId, 'dispatch-failed', { itemId: event.task.itemId, exitCode: code, duration, error, logFile }, { status: 'logged' });
+    }
+    // 单飞排空：该项目下一个排队卡
+    const q = dispatchQueue.get(projectId);
+    if (q && q.length) {
+      const next = q.shift();
+      if (!q.length) dispatchQueue.delete(projectId);
+      const e = readEvents().find(x => x.id === next);
+      if (e && e.status === 'pending' && e.task) runDispatch(projectId, next);
+    }
+  });
+  return { queued: false };
+}
+
+function dispatchTaskCard(projectId, eventId) {
+  if (runningDispatch.has(projectId)) {
+    const q = dispatchQueue.get(projectId) || [];
+    if (!q.includes(eventId)) q.push(eventId);
+    dispatchQueue.set(projectId, q);
+    patchCard(eventId, { dispatchState: 'queued', dispatchError: null });
+    return { queued: true };
+  }
+  return runDispatch(projectId, eventId);
+}
+
+function maybeAutoDispatch(cfg, p, row) {
+  if (!row || !row.task || p.autoDispatch !== true || !dispatchSupported(cfg, p)) return;
+  dispatchTaskCard(p.id, row.id);
 }
 
 /* ---------- 写回与记忆同步 ---------- */
@@ -715,7 +819,8 @@ function projectState(cfg, p) {
     mtime: null,
     items: [],
     sync: { enabled: syncEnabled(cfg, p), context: null, daily: null, lastSync: null, error: null },
-    track: { watch: flagOn(cfg, p, 'autoWatch'), calibrate: flagOn(cfg, p, 'autoCalibrate'), drift: 'unknown', fingerprint: null }
+    track: { watch: flagOn(cfg, p, 'autoWatch'), calibrate: flagOn(cfg, p, 'autoCalibrate'), drift: 'unknown', fingerprint: null },
+    dispatch: { supported: dispatchSupported(cfg, p), auto: p.autoDispatch === true }
   };
   try {
     const t = syncTargets(cfg, p);
@@ -843,6 +948,28 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (seg[1] === 'tasks' && seg[2] && seg[3] === 'dispatch' && req.method === 'POST') {
+      const e = readEvents().find(x => x.id === seg[2]);
+      if (!e || !e.task) throw new Error('任务卡不存在');
+      if (e.status === 'dispatched' || e.status === 'done') throw new Error('任务卡已完成派发或已关闭');
+      const p = projectOf(cfg, e.project);
+      if (!dispatchSupported(cfg, p)) throw new Error(`Agent ${p.agent} 未配置 dispatchCommand，不支持派发`);
+      const result = dispatchTaskCard(p.id, e.id);
+      return json(res, 200, { ok: true, ...result, tasks: pendingTasks() });
+    }
+
+    if (seg[1] === 'tasks' && seg[2] && seg[3] === 'log' && req.method === 'GET') {
+      const e = readEvents().find(x => x.id === seg[2]);
+      if (!e || !e.task) throw new Error('任务卡不存在');
+      const logFile = path.join(dispatchLogDir(), `${seg[2]}.log`);
+      return json(res, 200, {
+        ok: true,
+        log: fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '',
+        dispatchState: e.dispatchState || null,
+        dispatchError: e.dispatchError || null
+      });
+    }
+
     if (seg[1] === 'tasks' && seg[2] && req.method === 'POST') {
       const body = await readBody(req);
       const events = readEvents();
@@ -904,8 +1031,9 @@ const server = http.createServer(async (req, res) => {
         const sync = syncMemory(cfg, p, items, { action: 'add', item: created });
         markSelfWrite(backlogFileOf(cfg, p));
         const task = taskFor(cfg, p, 'add', created);
-        appendEvent(p.id, 'add', { id, title, sync: sync.files.length },
+        const row = appendEvent(p.id, 'add', { id, title, sync: sync.files.length },
           { item: { ...created }, task, status: task ? 'pending' : 'logged' });
+        maybeAutoDispatch(cfg, p, row);
         lastExternalFp.set(p.id, fingerprint(items));
         return json(res, 200, { ok: true, mtime: backlogMtime(cfg, p), items, sync, task: !!task });
       }
@@ -930,8 +1058,9 @@ const server = http.createServer(async (req, res) => {
         } else if (before.status === 'doing' && it.status === 'todo') {
           closeTaskCards(p.id, t => t.itemId === String(it.id), 'item-not-doing');
         }
-        appendEvent(p.id, 'edit', { id: it.id, changed: Object.keys(body).filter(k => k !== 'expectedMtime'), sync: sync.files.length },
+        const row = appendEvent(p.id, 'edit', { id: it.id, changed: Object.keys(body).filter(k => k !== 'expectedMtime'), sync: sync.files.length },
           { item: { ...it }, task, status: task ? 'pending' : 'logged' });
+        maybeAutoDispatch(cfg, p, row);
         lastExternalFp.set(p.id, fingerprint(items));
         return json(res, 200, { ok: true, mtime: backlogMtime(cfg, p), items, sync, task: !!task });
       }
@@ -965,6 +1094,12 @@ function start(opts = {}) {
   resolvePaths(opts);
   const cfg = loadConfig();
   setupWatchers(cfg);
+  // 服务重启时派发进程已不存在：把滞留「派发中」的卡复位为失败待重试，避免永久卡死
+  for (const e of readEvents()) {
+    if (e.dispatchState === 'dispatching' && e.status === 'pending') {
+      patchCard(e.id, { dispatchState: 'failed', dispatchError: '服务重启，派发进程中断，可重试' });
+    }
+  }
   const port = Number(opts.port || process.env.PORT || cfg.port) || 8787;
   // 只有端口来自 PORT 环境变量（容器部署）才默认对外绑定；显式 --port / demo 一律只监听回环
   const envPort = !opts.port && !!process.env.PORT;
@@ -973,6 +1108,9 @@ function start(opts = {}) {
     console.error(`服务启动失败（${host}:${port}）：${e.message}`);
     process.exitCode = 1;
   });
+  // keep-alive 闲置窗须长于前端 10s 轮询间隔：默认 5s 会导致客户端复用刚被服务端关闭的连接（fetch ECONNRESET）
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 70000;
   server.listen(port, host, () => {
     const show = host === '0.0.0.0' ? '127.0.0.1' : host;
     console.log(`改造清单台（Backlog Desk）已启动：http://${show}:${port}`);
