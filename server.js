@@ -149,6 +149,11 @@ function validateConfig(cfg) {
         throw new Error(`Agent ${key} 的 ${k} 必须是记忆目录内的相对路径`);
       }
     }
+    // dispatchCommand 为空 = 该适配器不支持派发；非空时 prompt 经临时文件传入，必须声明占位符
+    const cmd = String(a.dispatchCommand == null ? '' : a.dispatchCommand).trim();
+    if (cmd && !cmd.includes('{{PROMPT_FILE}}')) {
+      throw new Error(`Agent ${key} 的 dispatchCommand 必须包含 {{PROMPT_FILE}} 占位符`);
+    }
   }
   if (!Array.isArray(cfg.projects)) throw new Error('projects 必须是数组');
   const ids = new Set();
@@ -159,6 +164,11 @@ function validateConfig(cfg) {
     if (ids.has(p.id)) throw new Error(`项目 id 重复：${p.id}`);
     ids.add(p.id);
     if (!cfg.agents[p.agent]) throw new Error(`项目 ${p.id} 引用了不存在的 Agent：${p.agent}`);
+    // autoDispatch 默认 false：派发会启动 Agent 改代码，必须项目级显式 opt-in
+    p.autoDispatch = p.autoDispatch === true;
+    if (p.autoDispatch && !String(cfg.agents[p.agent].dispatchCommand || '').trim()) {
+      throw new Error(`项目 ${p.id} 开启了 autoDispatch，但 Agent ${p.agent} 未配置 dispatchCommand`);
+    }
   }
   return cfg;
 }

@@ -503,6 +503,25 @@ function openTrackForm() {
   });
 }
 
+// 项目卡「派发命令」展示行与「自动派发」开关行：适配器不支持派发（dispatchCommand 为空）时
+// 两行均整行隐藏，Agent 适配器 select 切换时由 change 委托重渲染
+function dispatchRow(cmd) {
+  return `<label data-dispatch-row ${cmd ? '' : 'hidden'}>派发命令 dispatchCommand（适配器级，在「Agent 适配器」配置）<input readonly value="${esc(cmd || '— 未配置，该适配器不支持自动派发 —')}">
+    <small>${cmd
+      ? '派发即在工作台生成任务卡后自动执行此命令（headless 模式），进程输出在任务卡「派发日志」查看；占位符说明见「Agent 适配器」配置。'
+      : '该适配器未配置派发命令，任务卡仅生成待手动复制；如需自动派发，请在「Agent 适配器」为它配置 dispatchCommand 命令模板。'}</small>
+  </label>`;
+}
+
+function autoDispatchRow(d, supported) {
+  return `<label class="ck" data-autodispatch-row ${supported ? '' : 'hidden'}>
+    <input type="checkbox" data-f="autoDispatch" ${d.autoDispatch ? 'checked' : ''} ${supported ? '' : 'disabled'}>
+    <span><b>自动派发 autoDispatch</b><small>${supported
+      ? '生成任务卡后自动启动该适配器的 Agent 执行；派发进程日志在任务卡「派发日志」查看。默认关闭：开启即授权 Agent 无人值守改代码。'
+      : '该适配器未配置 dispatchCommand，不支持自动派发；请先在「Agent 适配器」为它配置派发命令。'}</small></span>
+  </label>`;
+}
+
 // 项目卡「记忆根 memoryRoot」的 label 行：适配器带 memoryHint（trae/dsh 记忆目录在用户级路径，
 // 配 memoryRoot 需要该说明）时在行右侧渲染 ⓘ 悬浮提示，与 Agent 配置卡 skillDir 的 tip 同款；
 // 无 memoryHint 的适配器不渲染图标；随适配器切换整体重渲染
@@ -517,6 +536,8 @@ function projectCard(p, isNew) {
   const d = p || { name: '', projectRoot: '', memoryRoot: '', agent: Object.keys(S.config.agents)[0] };
   const agents = Object.entries(S.config.agents).map(([k, a]) =>
     `<option value="${esc(k)}" ${k === d.agent ? 'selected' : ''}>${esc(a.label || k)}</option>`).join('');
+  const cmd = (S.config.agents[d.agent]?.dispatchCommand || '').trim();
+  const supported = !!cmd;
   return `<div class="agent-card ${p && !isNew ? 'collapsed' : ''}" data-id="${esc(p?.id || '')}">
     <div class="agent-head"><b>${esc(d.name || '新项目')}</b><code>${esc(p?.id || '未保存')}</code>
       <span class="tw">▾</span>
@@ -529,6 +550,8 @@ function projectCard(p, isNew) {
       <label>代码根 projectRoot<input data-f="projectRoot" value="${esc(d.projectRoot)}" placeholder="项目目录绝对路径或 ~/..."></label>
       <label>${memRootLbl(d.agent)}<input data-f="memoryRoot" value="${esc(d.memoryRoot)}" placeholder="可与代码根不同"></label>
       <label>Agent 适配器<select data-f="agent">${agents}</select></label>
+      ${dispatchRow(cmd)}
+      ${autoDispatchRow(d, supported)}
     </div>
   </div>`;
 }
@@ -568,6 +591,7 @@ function agentCard(key, a, isNew) {
     ${field('syncFile', a.syncFile || '', '状态镜像 syncFile（留空取上面第一个）')}
     ${field('dailyPattern', a.dailyPattern || '', '日志匹配正则 dailyPattern')}
     ${field('dailyFile', a.dailyFile || '', '日志文件模板 dailyFile（{date} 占位）')}
+    <label><span class="lbl-row">派发命令 dispatchCommand（留空 = 不支持自动派发）<span class="tip"><svg class="tip-i" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6.6" stroke="currentColor" stroke-width="1.3"/><rect x="7.35" y="7.1" width="1.3" height="4.1" rx="0.65" fill="currentColor"/><circle cx="8" cy="4.9" r="0.95" fill="currentColor"/></svg><span class="tip-box">任务卡派发给该 Agent 的命令模板：<code>{{PROMPT_FILE}}</code> 必含，会替换为 prompt 临时文件路径（<code>{{PROJECT_ROOT}}</code> / <code>{{MEMORY_DIR}}</code> 可选）；命令须用该 Agent 的 headless 非交互模式，如 <code>claude -p &lt; {{PROMPT_FILE}}</code>。留空 = 该适配器不支持派发，任务卡仅生成待手动复制。</span></span></span><input data-f="dispatchCommand" value="${esc(a.dispatchCommand || '')}" placeholder="命令模板，须含 {{PROMPT_FILE}} 占位符"></label>
     </div>
   </div>`;
 }
@@ -577,7 +601,7 @@ function openAgentForm() {
   $('#drawer-title').textContent = 'Agent 适配器';
   $('#drawer-actions').innerHTML = '<button type="button" class="btn" id="btn-add-agent">新增适配器</button>';
   $('#drawer-body').innerHTML = `
-    <div class="hint" style="margin-bottom:14px">不同 Agent 只是记忆目录与文件名不同。新增适配器后，在项目配置里选它即可。<code>syncFile</code> 是状态镜像写入的长期笔记（留空取 contextFiles 第一个）；<code>dailyFile</code> 是当天日志文件名模板，<code>{date}</code> 会替换为本地日期；<code>skillDir</code> 配置后可用 <code>bdesk skill --agent &lt;名字&gt;</code> 安装协作约定 skill（留空 = 不支持安装）。其他 Agent 的目录约定请以其实际文档 / 磁盘目录为准。</div>
+    <div class="hint" style="margin-bottom:14px">不同 Agent 只是记忆目录与文件名不同。新增适配器后，在项目配置里选它即可。<code>syncFile</code> 是状态镜像写入的长期笔记（留空取 contextFiles 第一个）；<code>dailyFile</code> 是当天日志文件名模板，<code>{date}</code> 会替换为本地日期；<code>skillDir</code> 配置后可用 <code>bdesk skill --agent &lt;名字&gt;</code> 安装协作约定 skill（留空 = 不支持安装）；<code>dispatchCommand</code> 是任务卡派发给该 Agent 的命令模板：<code>{{PROMPT_FILE}}</code> 会替换为 prompt 临时文件路径（<code>{{PROJECT_ROOT}}</code> / <code>{{MEMORY_DIR}}</code> 可选），留空表示该适配器不支持自动派发。其他 Agent 的目录约定请以其实际文档 / 磁盘目录为准。</div>
     <div id="agent-cards">${Object.entries(cfg.agents).map(([k, a]) => agentCard(k, a)).join('')}</div>
     <div class="hint">每个适配器独立保存：点卡片头部的「保存」只提交该卡片的修改，抽屉保持打开。</div>`;
   openDrawer();
@@ -862,7 +886,8 @@ $('#drawer').addEventListener('click', async e => {
       syncFile: get('syncFile'),
       dailyPattern: get('dailyPattern'),
       dailyFile: get('dailyFile'),
-      skillDir: get('skillDir')
+      skillDir: get('skillDir'),
+      dispatchCommand: get('dispatchCommand')
     };
     saveConfig({ ...S.config, agents }, `适配器「${agents[key].label || key}」已保存`, true);
     return;
@@ -878,11 +903,15 @@ $('#drawer').addEventListener('click', async e => {
       name: get('name'),
       projectRoot: get('projectRoot'),
       memoryRoot: get('memoryRoot'),
-      agent: card.querySelector('[data-f="agent"]')?.value || ''
+      agent: card.querySelector('[data-f="agent"]')?.value || '',
+      autoDispatch: card.querySelector('[data-f="autoDispatch"]')?.checked === true
     };
     if (!/^[a-zA-Z0-9_-]+$/.test(obj.id)) { toast('项目 ID 为空或格式不符（仅限字母数字-_）', 'err'); return; }
     if (!obj.name || !obj.projectRoot || !obj.memoryRoot) { toast('显示名称与两个路径均为必填', 'err'); return; }
     if (!S.config.agents[obj.agent]) { toast('Agent 适配器不存在', 'err'); return; }
+    if (obj.autoDispatch && !(S.config.agents[obj.agent].dispatchCommand || '').trim()) {
+      toast('该适配器未配置 dispatchCommand，不能开启自动派发', 'err'); return;
+    }
     if (S.config.projects.some(p => p.id === obj.id && p.id !== oldId)) { toast('项目 ID 已存在', 'err'); return; }
     const projects = oldId
       ? S.config.projects.map(p => p.id === oldId ? { ...p, ...obj } : p)
@@ -926,6 +955,25 @@ $('#drawer').addEventListener('click', async e => {
   // 点击适配器头部空白处切换收起/展开（按钮分支已在上方各自 return）
   const head = e.target.closest('.agent-head');
   if (head) head.closest('.agent-card').classList.toggle('collapsed');
+});
+
+// 项目卡 Agent 适配器切换：派发命令展示行与自动派发开关行跟随重渲染（不支持派发的适配器两行均隐藏，
+// 开关同时取消勾选——该状态下勾选无效，避免行隐藏后保存仍报错）
+$('#drawer').addEventListener('change', e => {
+  const sel = e.target.closest('select[data-f="agent"]');
+  if (!sel) return;
+  const card = sel.closest('.agent-card');
+  if (!card) return;
+  const cmd = (S.config.agents[sel.value]?.dispatchCommand || '').trim();
+  const row = card.querySelector('[data-dispatch-row]');
+  if (row) row.outerHTML = dispatchRow(cmd);
+  const ck = card.querySelector('[data-autodispatch-row]');
+  if (ck) {
+    const checked = !!cmd && card.querySelector('[data-f="autoDispatch"]')?.checked === true;
+    ck.outerHTML = autoDispatchRow({ autoDispatch: checked }, !!cmd);
+  }
+  const ml = card.querySelector('[data-mem-lbl]');
+  if (ml) ml.outerHTML = memRootLbl(sel.value); // 记忆目录位置 ⓘ 提示跟随适配器切换（trae/dsh 才有 memoryHint）
 });
 
 document.documentElement.dataset.theme = localStorage.getItem('pbw-theme') || 'light';

@@ -16,7 +16,8 @@
       ],
       "syncFile": "MEMORY.md",
       "dailyPattern": "^\\d{4}-\\d{2}-\\d{2}\\.md$",
-      "dailyFile": "{date}.md"
+      "dailyFile": "{date}.md",
+      "dispatchCommand": ""
     },
     "trae": {
       "label": "Trae",
@@ -59,7 +60,8 @@
       ],
       "syncFile": "MEMORY.md",
       "dailyPattern": "^\\d{4}-\\d{2}-\\d{2}\\.md$",
-      "dailyFile": "{date}.md"
+      "dailyFile": "{date}.md",
+      "dispatchCommand": "claude -p < {{PROMPT_FILE}}"
     },
     "codex": {
       "label": "Codex CLI",
@@ -73,7 +75,8 @@
       ],
       "syncFile": "MEMORY.md",
       "dailyPattern": "^\\d{4}-\\d{2}-\\d{2}\\.md$",
-      "dailyFile": "{date}.md"
+      "dailyFile": "{date}.md",
+      "dispatchCommand": "codex exec --sandbox workspace-write - < {{PROMPT_FILE}}"
     }
   },
   "projects": []

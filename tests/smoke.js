@@ -204,6 +204,26 @@ async function mtimeOf(id) {
   check('TC-019 Windows 盘符绝对路径在任意平台均被拒绝',
     r.status === 400 && /相对路径/.test(r.data.error || ''), r.data.error);
 
+  const noCmd = JSON.parse(JSON.stringify(cfg));
+  noCmd.projects[0].autoDispatch = true;
+  r = await req('/api/config', 'PUT', { config: noCmd });
+  check('TC-020 autoDispatch 开启但适配器未配置 dispatchCommand 被拒绝',
+    r.status === 400 && /autoDispatch/.test(r.data.error || ''), r.data.error);
+  const badCmd = JSON.parse(JSON.stringify(cfg));
+  badCmd.agents.workbuddy.dispatchCommand = 'codebuddy -p {{PROJECT_ROOT}}';
+  r = await req('/api/config', 'PUT', { config: badCmd });
+  check('TC-021 dispatchCommand 缺少 {{PROMPT_FILE}} 占位符被拒绝',
+    r.status === 400 && /PROMPT_FILE/.test(r.data.error || ''), r.data.error);
+  const okCmd = JSON.parse(JSON.stringify(cfg));
+  okCmd.agents.workbuddy.dispatchCommand = 'codebuddy --prompt-file {{PROMPT_FILE}} --cd {{PROJECT_ROOT}}';
+  okCmd.projects[0].autoDispatch = true;
+  r = await req('/api/config', 'PUT', { config: okCmd });
+  check('TC-022 合法派发命令与项目级 autoDispatch 保存成功并归一化为布尔',
+    r.status === 200 && r.data.config.projects[0].autoDispatch === true);
+  check('TC-023 autoDispatch 配置落盘生效',
+    (await req('/api/state')).data.config.projects[0].autoDispatch === true);
+  await req('/api/config', 'PUT', { config: cfg }); // 还原配置，避免影响后续用例
+
   // ---- bdesk skill 安装 / 更新 / 卸载（CLI 级，临时 --dir 不碰真实技能目录） ----
   const cli = path.join(ROOT, 'bin', 'cli.js');
   const tmpSkills = fs.mkdtempSync(path.join(os.tmpdir(), 'bdesk-skill-test-'));
@@ -211,20 +231,20 @@ async function mtimeOf(id) {
     const run = a => spawnSync(process.execPath, [cli, 'skill', '--dir', tmpSkills, ...a], { encoding: 'utf8' });
     const installed = path.join(tmpSkills, 'bdesk-collab', 'SKILL.md');
     let p = run([]);
-    check('TC-020 skill 安装到指定目录且无占位符残留',
+    check('TC-024 skill 安装到指定目录且无占位符残留',
       p.status === 0 && fs.existsSync(installed) && !/\{\{[A-Z_]+\}\}/.test(fs.readFileSync(installed, 'utf8')),
       (p.stderr || '').trim());
     p = run([]);
-    check('TC-021 重复安装默认不覆盖',
+    check('TC-025 重复安装默认不覆盖',
       p.status === 0 && /未覆盖/.test(p.stdout), (p.stdout || p.stderr || '').trim());
     p = run(['--force']);
-    check('TC-022 --force 覆盖更新成功',
+    check('TC-026 --force 覆盖更新成功',
       p.status === 0 && fs.existsSync(installed), (p.stderr || '').trim());
     p = run(['--uninstall']);
-    check('TC-023 --uninstall 卸载并移除 bdesk-collab 目录',
+    check('TC-027 --uninstall 卸载并移除 bdesk-collab 目录',
       p.status === 0 && !fs.existsSync(path.dirname(installed)), (p.stdout || p.stderr || '').trim());
     p = run(['--uninstall']);
-    check('TC-024 重复卸载提示未安装',
+    check('TC-028 重复卸载提示未安装',
       p.status === 0 && /未安装/.test(p.stdout), (p.stdout || '').trim());
 
     // TC-035 多 agent 适配器（#18）：四家 skill 安装落点、占位符清零、{{AGENT}} 注入；
