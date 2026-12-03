@@ -32,6 +32,20 @@
       "dailyPattern": "^\\d{4}-\\d{2}-\\d{2}\\.md$",
       "dailyFile": "{date}.md"
     },
+    "qoder": {
+      "label": "Qoder",
+      "skillDir": ".qoder",
+      "memoryDir": "",
+      "memoryHint": "位于用户级 ~/.qoder/projects/<项目key>/memory/（项目 key 由项目路径编码生成：盘符冒号与路径分隔符统一替换为连字符，无哈希后缀），memoryRoot 直指该 memory 子目录；用户级跨项目记忆在 ~/.qoder/memory/（实测为空）；插件技能在 ~/.qoder/plugins/cache/ 由 IDE 版本化管理，skillDir 取 .qoder 仅承载协作约定 skill；无公开 headless CLI 不支持自动派发",
+      "backlogFile": "改造清单.md",
+      "contextFiles": [
+        "MEMORY.md"
+      ],
+      "syncFile": "MEMORY.md",
+      "dailyPattern": "^\\d{4}-\\d{2}-\\d{2}\\.md$",
+      "dailyFile": "{date}.md",
+      "dispatchCommand": ""
+    },
     "dsh": {
       "label": "DeepSeek Harness",
       "skillDir": ".dsh",

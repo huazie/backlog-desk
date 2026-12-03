@@ -247,13 +247,14 @@ async function mtimeOf(id) {
     check('TC-028 重复卸载提示未安装',
       p.status === 0 && /未安装/.test(p.stdout), (p.stdout || '').trim());
 
-    // TC-035 多 agent 适配器（#18）：四家 skill 安装落点、占位符清零、{{AGENT}} 注入；
-    // claude/codex/dsh 无固定项目内记忆路径（claude/codex 记忆在用户级 ~/.claude|~/.codex 下，#30/#31；
-    // dsh 随记忆插件），注入 memoryHint 说明文本而非路径
+    // TC-035 多 agent 适配器（#18）：各适配器 skill 安装落点、占位符清零、{{AGENT}} 注入；
+    // claude/codex/qoder/dsh 无固定项目内记忆路径（claude/codex 记忆在用户级 ~/.claude|~/.codex 下，#30/#31；
+    // qoder 记忆在用户级 ~/.qoder/projects/<项目key>/memory/，#65；dsh 随记忆插件），注入 memoryHint 说明文本而非路径
     const multiAgents = [
       ['claude', '.claude', '~/.claude/projects/'],
       ['codex', '.codex', '~/.codex/memories/'],
       ['trae', '.trae-cn', '.trae-cn/memory/projects'],
+      ['qoder', '.qoder', '~/.qoder/projects/'],
       ['dsh', '.dsh', null]
     ];
     const multi = multiAgents.map(([a, dir, mem]) => {
@@ -265,7 +266,7 @@ async function mtimeOf(id) {
       return { a, ok: p2.status === 0 && !!t2 && !/\{\{[A-Z_]+\}\}/.test(t2) && t2.includes(`（${a}）`) && memOk,
         err: (p2.stderr || '').trim() };
     });
-    check('TC-035 多 agent skill 安装落点与占位符注入（claude/codex/trae/dsh）',
+    check('TC-035 多 agent skill 安装落点与占位符注入（claude/codex/trae/qoder/dsh）',
       multi.every(m => m.ok), multi.filter(m => !m.ok).map(m => `${m.a}: ${m.err}`).join('；'));
   } finally {
     fs.rmSync(tmpSkills, { recursive: true, force: true });

@@ -51,6 +51,7 @@ bdesk skill                        # 按 agent（默认 workbuddy）安装协作
 |---|---|---|---|
 | workbuddy | `.workbuddy/skills/` | `.workbuddy/memory/` | 无公开 headless CLI，留空 |
 | trae | `.trae-cn/skills/`（国内版实测） | 用户级 `.trae-cn/memory/projects/<项目key>/`（项目 key 由 Trae 按项目路径生成；跨项目偏好在其同级 `user_profile.md`） | 无公开 headless CLI，留空 |
+| qoder | `.qoder/skills/`（插件技能由 IDE 版本化管理，`.qoder/skills/` 仅承载协作约定 skill） | 用户级 `~/.qoder/projects/<项目key>/memory/`（项目 key 由项目路径编码生成：盘符冒号与路径分隔符替换为连字符，无哈希后缀；跨项目记忆在其上级 `~/.qoder/memory/`） | 无公开 headless CLI，留空 |
 | dsh | `.dsh/skills/` | **留空 = 记忆目录即项目记忆根** | 无文档化 stdin，留空 |
 | claude | `.claude/skills/` | 用户级 `~/.claude/projects/<项目key>/memory/`（自动记忆，项目 key 由 git 仓库路径编码生成） | `claude -p < {{PROMPT_FILE}}` |
 | codex | `.codex/skills/` | 用户级 `~/.codex/memories/`（Codex Memories 生成层） | `codex exec --sandbox workspace-write - < {{PROMPT_FILE}}`（Windows 支持实验性） |

@@ -538,7 +538,7 @@ function autoDispatchRow(d, supported) {
   </label>`;
 }
 
-// 项目卡「记忆根 memoryRoot」的 label 行：适配器带 memoryHint（trae/dsh 记忆目录在用户级路径，
+// 项目卡「记忆根 memoryRoot」的 label 行：适配器带 memoryHint（记忆目录在用户级或无固定路径、
 // 配 memoryRoot 需要该说明）时在行右侧渲染 ⓘ 悬浮提示，与 Agent 配置卡 skillDir 的 tip 同款；
 // 无 memoryHint 的适配器不渲染图标；随适配器切换整体重渲染
 function memRootLbl(agentKey) {
@@ -1009,7 +1009,7 @@ $('#drawer').addEventListener('change', e => {
     ck.outerHTML = autoDispatchRow({ autoDispatch: checked }, !!cmd);
   }
   const ml = card.querySelector('[data-mem-lbl]');
-  if (ml) ml.outerHTML = memRootLbl(sel.value); // 记忆目录位置 ⓘ 提示跟随适配器切换（trae/dsh 才有 memoryHint）
+  if (ml) ml.outerHTML = memRootLbl(sel.value); // 记忆目录位置 ⓘ 提示跟随适配器切换（带 memoryHint 的适配器才有）
 });
 
 document.documentElement.dataset.theme = localStorage.getItem('pbw-theme') || 'light';
