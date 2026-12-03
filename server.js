@@ -1114,7 +1114,10 @@ function start(opts = {}) {
   server.listen(port, host, () => {
     const show = host === '0.0.0.0' ? '127.0.0.1' : host;
     console.log(`改造清单台（Backlog Desk）已启动：http://${show}:${port}`);
-    console.log(`数据目录：${ctx.dataDir}`);
+    // 启动链路纯只读：数据目录在首次写操作（保存配置/任务卡/备份）或 bdesk init 时才落盘，
+    // 缺席时明说，避免新用户对着横幅里不存在的路径困惑
+    const dirReady = fs.existsSync(ctx.dataDir);
+    console.log(`数据目录：${ctx.dataDir}${dirReady ? '' : '（尚未创建：运行 bdesk init 或在页面保存配置后生成）'}`);
     console.log(`自动跟踪 ${watchers.size} 个记忆目录`);
   });
   return server;
