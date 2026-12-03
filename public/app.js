@@ -572,7 +572,7 @@ function projectCard(p, isNew) {
   </div>`;
 }
 
-function openProjectsForm(openId, addNew) {
+function openProjectsForm(openId) {
   $('#drawer-title').textContent = '项目';
   $('#drawer-actions').innerHTML = '<button type="button" class="btn" id="btn-add-project">添加项目</button>';
   $('#drawer-body').innerHTML = `
@@ -587,7 +587,8 @@ function openProjectsForm(openId, addNew) {
   $('#btn-add-project').addEventListener('click', () => {
     $('#proj-cards').insertAdjacentHTML('beforeend', projectCard(null, true));
   });
-  if (addNew) $('#btn-add-project').click();
+  // 首次使用零门槛：还没有任何项目时直接展开新增项目区块；已有项目则默认收起，点「添加项目」追加
+  if (!S.config.projects.length) $('#btn-add-project').click();
 }
 
 function agentCard(key, a, isNew) {
@@ -895,7 +896,7 @@ $('#btn-resync').addEventListener('click', async () => {
     else toast(`已按清单校准 · ${s.context ? '长期笔记 + ' : ''}当天日志（${r.items.length} 项）`);
   } catch (e) { toast(e.message, 'err'); }
 });
-$('#btn-project').addEventListener('click', () => openProjectsForm(null, true));
+$('#btn-project').addEventListener('click', () => openProjectsForm());
 $('#btn-agent').addEventListener('click', openAgentForm);
 $('#btn-track').addEventListener('click', openTrackForm);
 $('#btn-theme').addEventListener('click', () => {
