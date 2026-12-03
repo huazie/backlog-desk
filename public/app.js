@@ -144,11 +144,14 @@ function renderStats() {
 function renderProjects() {
   $('#project-list').innerHTML = S.projects.map(p => {
     const pending = p.items.filter(i => i.status === 'todo' || i.status === 'doing').length;
-    const bad = Object.values(p.health).some(v => !v);
+    // 目录三项（projectRoot/memoryRoot/memoryDir）任一不可达才是真路径异常；
+    // 仅 backlogFile 缺席 = 清单尚未创建（首次添加改造项时生成），属正常新项目状态，不告警
+    const bad = !p.health.projectRoot || !p.health.memoryRoot || !p.health.memoryDir;
+    const noBacklog = !bad && !p.health.backlogFile;
     return `<div class="proj ${p.id === S.active ? 'active' : ''}" data-id="${esc(p.id)}" role="button">
       <span class="proj-name">${esc(p.name)}</span>
       <span class="proj-meta">${esc(p.agentLabel)} · <span class="nb">${p.items.length} 项</span> · <span class="nb">待处理 ${pending}</span></span>
-      <span class="proj-path ${bad ? 'bad' : ''}">${bad ? '路径异常，请检查配置' : '记忆根可达'}</span>
+      <span class="proj-path ${bad ? 'bad' : ''}">${bad ? '路径异常，请检查配置' : noBacklog ? '清单未创建（首次协作或添加改造项时生成）' : '记忆根可达'}</span>
       <button class="op" data-edit-project="${esc(p.id)}" title="编辑项目">✎</button>
     </div>`;
   }).join('') || '<div class="muted">暂无项目，点「项目配置」开始</div>';
