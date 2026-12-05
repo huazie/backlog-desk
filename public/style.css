@@ -157,6 +157,40 @@ a { color: var(--accent); }
   font-size: 12px; font-weight: 500; color: var(--text-3);
   margin: 0 0 10px 6px; letter-spacing: .04em;
 }
+/* 项目侧栏搜索（#69）：点放大镜后按钮隐去、搜索框从图标位置向左展开至标题右侧
+   （「项目」二字保留可见），放大镜收进输入框内部左侧（参考跳蚤管家）；
+   Esc 或空词失焦收起还原；全部走主题变量 */
+.rail-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; position: relative; min-height: 28px; /* 恒定行高完整容纳展开态绝对定位搜索框（约 27px），收起/展开行高一致、零位移 */ }
+.rail-search-toggle {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none;
+  width: 22px; height: 22px; padding: 0;
+  border: 1px solid transparent; border-radius: 6px;
+  background: none; color: var(--text-3); cursor: pointer;
+}
+.rail-search-toggle:hover { background: var(--surface-2); color: var(--text); }
+.rail-title.searching .rail-search-toggle { display: none; }
+.proj-q-wrap {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  right: 28px; /* 图标宽 22 + 间距 6：右缘锚定图标左侧，展开即从图标处长出 */
+  width: 0; opacity: 0; overflow: hidden; z-index: 2;
+  transition: width .18s ease, opacity .18s ease, right .18s ease;
+  pointer-events: none;
+}
+.rail-title.searching .proj-q-wrap {
+  /* 左界让开标题区：标题左缘 6px + 「项目」约 25px + 间距 6px ≈ 36px，「项目」二字保持可见 */
+  width: calc(100% - 36px); right: 0; opacity: 1; pointer-events: auto;
+}
+.proj-q {
+  display: block; width: 100%; box-sizing: border-box; font-size: 12px;
+  background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 7px; padding: 3px 8px 3px 26px; outline: none; /* 左内边距给框内放大镜留位 */
+}
+.proj-q:focus { border-color: var(--accent); }
+.proj-q-ico {
+  position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
+  color: var(--text-3); pointer-events: none; line-height: 0;
+}
 .memory-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .memory-head h3 { margin: 0; }
 .memory-actions { display: flex; align-items: center; gap: 6px; }

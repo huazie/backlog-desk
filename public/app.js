@@ -14,7 +14,8 @@ const S = {
   // 多选筛选：空数组 = 全部（状态里的 'open' 仅待处理为伪状态，等价 todo+doing 复合选择）；
   // filter 为当前项目条目的引用（attachFilter 绑定），filters 按项目 id 分存（#48）
   filters: null,
-  filter: { q: '', status: [], priority: [] }
+  filter: { q: '', status: [], priority: [] },
+  projQ: '' // 项目侧栏搜索词（#69）：空 = 全部；不持久化，收起搜索框即清空
 };
 
 let lastMtimes = '';
@@ -142,7 +143,16 @@ function renderStats() {
 }
 
 function renderProjects() {
-  $('#project-list').innerHTML = S.projects.map(p => {
+  // 侧栏搜索（#69）：按项目名 / 项目 id / agent（key 与显示名）任一子串过滤，不区分大小写
+  const q = S.projQ.trim().toLowerCase();
+  const list = q
+    ? S.projects.filter(p => [p.name, p.id, p.agent, p.agentLabel]
+      .some(v => String(v || '').toLowerCase().includes(q)))
+    : S.projects;
+  const emptyHint = S.projects.length
+    ? '<div class="muted">无匹配项目</div>'
+    : '<div class="muted">暂无项目，点「项目配置」开始</div>';
+  $('#project-list').innerHTML = list.map(p => {
     const pending = p.items.filter(i => i.status === 'todo' || i.status === 'doing').length;
     // 目录三项（projectRoot/memoryRoot/memoryDir）任一不可达才是真路径异常；
     // 仅 backlogFile 缺席 = 清单尚未创建（首次添加改造项时生成），属正常新项目状态，不告警
@@ -154,7 +164,7 @@ function renderProjects() {
       <span class="proj-path ${bad ? 'bad' : ''}">${bad ? '路径异常，请检查配置' : noBacklog ? '清单未创建（首次协作或添加改造项时生成）' : '记忆根可达'}</span>
       <button class="op" data-edit-project="${esc(p.id)}" title="编辑项目">✎</button>
     </div>`;
-  }).join('') || '<div class="muted">暂无项目，点「项目配置」开始</div>';
+  }).join('') || emptyHint;
 }
 
 // 提交状态图标：解析 note 中既有提交留痕文本（零清单格式变更，存量行自动生效）。
@@ -653,6 +663,30 @@ $('#project-list').addEventListener('click', e => {
 $('#project-list').addEventListener('dblclick', e => {
   const b = e.target.closest('.proj');
   if (b) openProjectsForm(b.dataset.id);
+});
+
+// 项目侧栏搜索（#69）：「项目」标题右侧放大镜触发，展开后按钮隐去、搜索框从图标位置
+// 向左铺满整行、放大镜收进输入框内左侧；收起（Esc 或空词失焦）时清空词并还原列表；
+// 有词失焦保持展开以保留过滤结果；输入实时过滤（renderProjects 不触碰搜索框本身，焦点不丢）
+$('#btn-proj-search').addEventListener('click', () => {
+  const searching = $('#rail-title').classList.toggle('searching');
+  const inp = $('#proj-q');
+  if (searching) inp.focus();
+  else {
+    S.projQ = '';
+    inp.value = '';
+    renderProjects();
+  }
+});
+$('#proj-q').addEventListener('input', e => {
+  S.projQ = e.target.value;
+  renderProjects();
+});
+$('#proj-q').addEventListener('keydown', e => {
+  if (e.key === 'Escape') $('#btn-proj-search').click();
+});
+$('#proj-q').addEventListener('blur', () => {
+  if ($('#rail-title').classList.contains('searching') && !$('#proj-q').value) $('#btn-proj-search').click();
 });
 
 $('#items-body').addEventListener('change', e => {
