@@ -1,6 +1,6 @@
 {
   "name": "backlog-desk",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "改造清单工作台 Backlog Desk：读取各项目 Agent 记忆目录下的改造清单，清单增删改即时写回，并双向自动跟踪改造推进",
   "bin": {
     "bdesk": "bin/cli.js"
