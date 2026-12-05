@@ -121,9 +121,10 @@ a { color: var(--accent); }
 .topbar.actions-wrap .top-actions .btn { flex: 1 1 auto; }
 .topbar.actions-wrap .top-actions .btn.btn-icon { flex: 0 0 auto; }
 
-/* 演示徽标 + 重置入口（仅 demo 模式由 demo.js 注入）：topbar 独立子项，PC 端落在刷新按钮左侧 */
-.demo-actions { display: flex; align-items: center; gap: 8px; flex: none; }
-.demo-actions .btn { display: inline-flex; align-items: center; gap: 5px; }
+/* 演示徽标 + 重置入口（仅 demo 模式由 demo.js 注入）：topbar 独立子项，PC 端落在刷新按钮左侧；
+   align-items stretch 让重置按钮与徽标等高拉伸——手机端按钮收成纯图标（约 26px）时不矮于徽标（约 33px） */
+.demo-actions { display: flex; align-items: stretch; gap: 8px; flex: none; }
+.demo-actions .btn { display: inline-flex; align-items: center; gap: 5px; justify-content: center; }
 .demo-actions .btn svg { display: none; width: 14px; height: 14px; }
 
 .btn {
