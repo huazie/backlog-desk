@@ -7,7 +7,7 @@
   },
   "files": [
     "bin/",
-    "server.js",
+    "*.js",
     "public/",
     "config/default.json",
     "demo/",
