@@ -266,6 +266,11 @@ a { color: var(--accent); }
 .msel-btn.open::after { transform: translateY(-50%) rotate(135deg); }
 .msel-btn.active { border-color: var(--accent); color: var(--accent); }
 .msel-btn .git-ico { vertical-align: -1.5px; margin-left: 2px; } /* 实测校正：使图标中心与文字中心齐平（middle 偏低 2.25px） */
+/* 留痕稽核警示（页面自稽核）：note 表述与 git 事实矛盾时徽标转警示色（--warn 变量化，亮暗通用）；
+   带 .items tr 前缀压过下方同优先级的 .git-ico.b-pushed（实测同权后者在后生效，警示色曾被覆盖为绿） */
+.items tr .git-ico.b-audit-warn { color: var(--warn); }
+/* #76 跨仓留痕提示：hash 属于其他项目仓库、留痕真实，中性蓝而非警示橙 */
+.items tr .git-ico.b-audit-cross { color: var(--accent); }
 .msel-pop {
   /* 打开时由 JS 改为 fixed 精确落点（#50）：absolute 会被 .board 的 overflow-y:auto
      裁剪伸出部分、矮视口下底部选项又被视口截断；max-height 由 JS 按实测空间设定，

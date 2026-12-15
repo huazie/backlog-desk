@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFile, execFileSync, exec } = require('child_process');
 
 const PKG_DIR = __dirname;
 const PUBLIC_DIR = path.join(PKG_DIR, 'public');
@@ -595,6 +595,8 @@ function describeChange(change) {
   if (action === 'external') return `检测到 Agent 或手工直接改动 \`${change.backlogName}\`（共 ${change.total} 项），工作台已按唯一权威源自动校准状态镜像`;
   if (action === 'hard-delete') return `${label(item)} **彻底删除**`;
   if (action === 'soft-delete') return `${label(item)} 标记为**已移除**（${item.priority}）`;
+  if (action === 'edit' && change.tag === 'audit-lag')
+    return `稽核滞后回填：${label(item)} 说明按 git 事实补写「已推送」（${change.tagHash || 'hash'} 已在远端，#77）`;
   const parts = [];
   for (const k of ['priority', 'status', 'title', 'note']) {
     if (!before || before[k] === item[k]) continue;
@@ -896,6 +898,188 @@ function serveStatic(pathname, res) {
   res.end(fs.readFileSync(file));
 }
 
+/* ---------- 留痕稽核（页面自稽核）：note commit 留痕表述 vs git 事实 ---------- */
+// git spawn 在 Windows 上有宿主进程级坏态：node 进程会随机进入「spawn 子进程永久失败（exit 5）」
+// 且不可恢复（与 spawn 次数/并发/时长无关，根因在系统层）。故 server 自身不 spawn git，全部 git
+// 调用经专职 worker 子进程（git-verify-worker.js，stdio 行协议）隔离执行；worker 连续失败自杀、
+// server 检测 exit 自动重生——新进程链 spawn 能力天然恢复，坏态自愈闭环。
+// 批量校验每轮仅 3 次 spawn：exists 用 cat-file --batch-check 一次进程判定全部；pushed 全集与
+// #N 引用映射（#73）用 branch -r + git log（%H+%s）一次取得后内存比对。
+const verifyCache = new Map(); // 判定结果短 TTL 缓存：git 事实查询成本高（每 hash 2~3 次子进程），30s 内复用；push 后本地 origin/* 即时前进，TTL 过期后下次查询即反映新事实。key: <codeRoot>::<hash小写> → { at, v }；仅缓存可信结论（usable:true）
+const VERIFY_TTL = 30 * 1000;
+const revSetCache = new Map(); // key: <codeRoot> → { at, set: Set<全hash>, refs: {N: hash} } 远端可达全集与 #N 引用映射
+
+const WORKER_FILE = path.join(__dirname, 'git-verify-worker.js');
+let verifyWorker = null;
+const workerPending = new Map(); // id → { resolve, reject, timer }
+let workerSeq = 0;
+
+function spawnVerifyWorker() {
+  const proc = spawn(process.execPath, [WORKER_FILE], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  const w = { proc, buf: '' };
+  proc.stdout.on('data', chunk => {
+    w.buf += chunk;
+    let idx;
+    while ((idx = w.buf.indexOf('\n')) >= 0) {
+      const line = w.buf.slice(0, idx);
+      w.buf = w.buf.slice(idx + 1);
+      let msg;
+      try { msg = JSON.parse(line); } catch (_) { continue; }
+      const p = workerPending.get(msg.id);
+      if (p) { workerPending.delete(msg.id); clearTimeout(p.timer); p.resolve(msg); }
+    }
+  });
+  proc.on('exit', () => {
+    for (const [, p] of workerPending) { clearTimeout(p.timer); p.reject(new Error('worker exited')); }
+    workerPending.clear();
+    if (verifyWorker === w) verifyWorker = null; // 下次调用自动重生
+  });
+  verifyWorker = w;
+  return w;
+}
+
+function workerRun(root, args, input) {
+  return new Promise((resolve, reject) => {
+    if (!verifyWorker || verifyWorker.proc.exitCode !== null) spawnVerifyWorker();
+    const id = ++workerSeq;
+    const timer = setTimeout(() => {
+      if (workerPending.delete(id)) { try { verifyWorker.proc.kill(); } catch (_) {} reject(new Error('worker timeout')); }
+    }, 25000);
+    workerPending.set(id, { resolve, reject, timer });
+    verifyWorker.proc.stdin.write(JSON.stringify({ id, root, args, input: input || '' }) + '\n');
+  });
+}
+
+async function gitRun(root, args, input) {
+  // worker 偶发单次失败（128 以外）重试一次；worker 退出/超时（坏态自杀）→ respawn 后重试一次
+  try {
+    const r = await workerRun(root, args, input);
+    if (r.ok || r.code === 128) return r;
+    return await workerRun(root, args, input);
+  } catch (_) {
+    try { return await workerRun(root, args, input); } catch (_) { return { ok: false, code: 1, stdout: '' }; }
+  }
+}
+
+// 远端可达 commit 全集 + #N 引用映射（#73，与 hash 无关，30s TTL）——branch -r + git log 共 2 次 spawn；
+// log 一次同时产出全集（%H）与 subject（%s），替代原 rev-list 省一次进程
+async function remoteCommitInfo(root) {
+  const key = path.resolve(root);
+  const hit = revSetCache.get(key);
+  if (hit && Date.now() - hit.at < VERIFY_TTL) return hit;
+  const tips = await gitRun(root, ['branch', '-r', '--format=%(objectname)']);
+  if (!tips.ok) throw new Error('branch -r 失败');
+  const tipHashes = tips.stdout.split('\n').map(s => s.trim()).filter(s => /^[0-9a-f]{40}$/.test(s));
+  const set = new Set();
+  const refs = {}; // #N → 首个引用该编号的远端 commit 全 hash（log 新在前，即最新引用）
+  if (tipHashes.length) {
+    const rl = await gitRun(root, ['log', ...tipHashes, '--format=%H%x1f%s']);
+    if (!rl.ok) throw new Error('git log 失败');
+    for (const line of rl.stdout.split('\n')) {
+      const i = line.indexOf('\x1f');
+      if (i <= 0) continue;
+      const h = line.slice(0, i);
+      if (!/^[0-9a-f]{40}$/.test(h)) continue;
+      set.add(h);
+      const m = line.slice(i + 1).match(/[（(]#(\d+)[）)]/); // （#N）引用：全角/半角括号两种历史格式
+      if (m && !refs[m[1]]) refs[m[1]] = h;
+    }
+  }
+  const info = { at: Date.now(), set, refs };
+  revSetCache.set(key, info);
+  return info;
+}
+
+async function verifyBatch(root, hashes) {
+  const rootKey = path.resolve(root);
+  const out = {};
+  const todo = [];
+  for (const h of hashes) {
+    const hl = h.toLowerCase();
+    const hit = verifyCache.get(rootKey + '::' + hl);
+    if (hit && Date.now() - hit.at < VERIFY_TTL) out[hl] = hit.v;
+    else todo.push(hl);
+  }
+  // 远端全集与 #N 引用映射：即使 hash 全部命中缓存也需返回 refs（#73 引用稽核依赖），服务端缓存兜底成本低
+  let remote = null;
+  try { remote = await remoteCommitInfo(root); } catch (_) {}
+  const refs = remote ? remote.refs : null;
+  if (!todo.length) return { results: out, refs };
+  const uniq = [...new Set(todo)];
+  const unusable = { usable: false, exists: false, pushed: false };
+  // 1) exists：batch-check 一次进程判定全部（输入 `<hash>\n`，输出 `<hash> <type> <size>` / `<hash> missing`），
+  //    兼作仓库可用性探测——整体失败即 git 不可用
+  const bc = await gitRun(root, ['cat-file', '--batch-check'], uniq.join('\n') + '\n');
+  if (!bc.ok) return { results: Object.fromEntries(uniq.map(h => [h, unusable])), refs }; // 结果不可信，不缓存（前端重试自愈）
+  const existsMap = {}; // 键为全 hash（batch-check 对可解析的缩写输入回显 40 位全 hash；无法解析的对象原样回显）
+  for (const line of bc.stdout.split('\n')) {
+    const m = line.match(/^(\S+)\s+(missing|\S+)(?:\s+\d+)?\s*$/);
+    if (m) existsMap[m[1].toLowerCase()] = m[2] !== 'missing';
+  }
+  // 2) pushed：远端可达全集比对（短 hash 前缀匹配）；refs 已随上方查询取得
+  for (const h of uniq) {
+    let exists = false;
+    for (const k of Object.keys(existsMap)) if (k.startsWith(h)) { exists = existsMap[k]; break; }
+    let v;
+    if (!exists) v = { usable: true, exists: false, pushed: false };
+    else if (!remote) v = { usable: false, exists: true, pushed: false };
+    else {
+      let pushed = false;
+      for (const x of remote.set) if (x.startsWith(h)) { pushed = true; break; }
+      v = { usable: true, exists: true, pushed };
+    }
+    if (v.usable) verifyCache.set(rootKey + '::' + h, { at: Date.now(), v });
+    out[h] = v;
+  }
+  return { results: out, refs }; // refs 无 hash 时也返回（#73 引用稽核依赖），远端不可得时为 null
+}
+
+// #76 跨仓留痕探测：hash 在本项目代码根查无但存在于其他 git 仓 → 结果标注 cross（留痕真实、
+// 只是 commit 落在其他仓库，前端降级为中性提示而非失实警示）。探测范围：其他已登记项目代码根
+// （标注 pid）、当前根的父仓链（如 themes/diversity → huazie.github.io）、同级 git 仓
+// （如 backlog-desk → huazie.github.io，标注目录名）；探测结论 30s 缓存
+const crossCache = new Map(); // repoRoot::hash → { at, label|null }
+function crossRepoScope(cur, cfg) {
+  const seen = new Set([cur]);
+  const repos = []; // [repoRoot, label]
+  const add = (r, label) => { if (r && !seen.has(r)) { seen.add(r); repos.push([r, label]); } };
+  for (const p of (cfg.projects || [])) {
+    try { add(path.resolve(expandHome(p.projectRoot)), p.id); } catch (_) {}
+  }
+  for (let up = path.dirname(cur), i = 0; i < 4 && up !== path.parse(up).root; i++, up = path.dirname(up)) {
+    if (fs.existsSync(path.join(up, '.git'))) { add(up, path.basename(up)); break; } // 最近 enclosing 仓
+  }
+  const sibDir = path.dirname(cur);
+  try {
+    for (const f of fs.readdirSync(sibDir)) {
+      const r = path.join(sibDir, f);
+      try { if (fs.statSync(r).isDirectory()) add(r, f); } catch (_) {}
+    }
+  } catch (_) {}
+  return repos;
+}
+async function crossRepoProbe(missing, currentRoot, cfg) {
+  const cross = {};
+  for (const h of missing) {
+    for (const [r, label] of crossRepoScope(path.resolve(currentRoot), cfg)) {
+      const key = r + '::' + h;
+      const c = crossCache.get(key);
+      if (c && Date.now() - c.at < VERIFY_TTL) { if (c.pid) { cross[h] = c.pid; break; } continue; }
+      const bc = await gitRun(r, ['cat-file', '--batch-check'], h + '\n');
+      let found = false;
+      if (bc.ok) {
+        for (const line of bc.stdout.split('\n')) {
+          const m = line.match(/^(\S+)\s+(missing|\S+)(?:\s+\d+)?\s*$/);
+          if (m && m[1].startsWith(h) && m[2] !== 'missing') { found = true; break; }
+        }
+      }
+      crossCache.set(key, { at: Date.now(), pid: found ? label : null });
+      if (found) { cross[h] = label; break; }
+    }
+  }
+  return cross;
+}
+
 /* ---------- HTTP ---------- */
 
 const server = http.createServer(async (req, res) => {
@@ -981,6 +1165,26 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, tasks: pendingTasks() });
     }
 
+    if (seg[1] === 'verify-commits' && seg[2] && req.method === 'POST') {
+      const p = projectOf(cfg, seg[2]);
+      const body = await readBody(req);
+      const hashes = [...new Set((Array.isArray(body.hashes) ? body.hashes : [])
+        .map(h => String(h || '').trim())
+        .filter(h => /^[0-9a-f]{7,40}$/i.test(h)))].slice(0, 200);
+      const root = path.resolve(expandHome(p.projectRoot));
+      const { results, refs } = await verifyBatch(root, hashes);
+      // #76：本项目查无的 hash 到其他项目代码根找一圈，找到则标注 cross: pid（留痕真实、跨仓）
+      const missing = Object.entries(results)
+        .filter(([, v]) => v && v.usable && v.exists === false).map(([h]) => h);
+      if (missing.length) {
+        try {
+          const cross = await crossRepoProbe(missing, root, cfg);
+          for (const [h, pid] of Object.entries(cross)) results[h] = { ...results[h], cross: pid };
+        } catch (_) {}
+      }
+      return json(res, 200, { ok: true, results, refs });
+    }
+
     if (seg[1] === 'memory' && seg[2] && req.method === 'GET') {
       return json(res, 200, { ok: true, ...memoryView(cfg, projectOf(cfg, seg[2])) });
     }
@@ -1050,7 +1254,8 @@ const server = http.createServer(async (req, res) => {
         if (!String(it.title).trim()) throw new Error('改造项标题不能为空');
         it.updated = today();
         writeBacklog(cfg, p, items, body.expectedMtime);
-        const sync = syncMemory(cfg, p, items, { action: 'edit', item: it, before });
+        // src=audit-lag：稽核滞后回填（#77）经此落盘，日志写专属留痕文案而非泛化「说明更新」
+        const sync = syncMemory(cfg, p, items, { action: 'edit', item: it, before, tag: body.src, tagHash: body.srcHash });
         markSelfWrite(backlogFileOf(cfg, p));
         const task = taskFor(cfg, p, 'edit', it, before);
         if (it.status === 'done' || it.status === 'removed') {
@@ -1058,7 +1263,7 @@ const server = http.createServer(async (req, res) => {
         } else if (before.status === 'doing' && it.status === 'todo') {
           closeTaskCards(p.id, t => t.itemId === String(it.id), 'item-not-doing');
         }
-        const row = appendEvent(p.id, 'edit', { id: it.id, changed: Object.keys(body).filter(k => k !== 'expectedMtime'), sync: sync.files.length },
+        const row = appendEvent(p.id, 'edit', { id: it.id, changed: Object.keys(body).filter(k => !['expectedMtime', 'src', 'srcHash'].includes(k)), sync: sync.files.length },
           { item: { ...it }, task, status: task ? 'pending' : 'logged' });
         maybeAutoDispatch(cfg, p, row);
         lastExternalFp.set(p.id, fingerprint(items));

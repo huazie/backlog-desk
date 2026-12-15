@@ -91,6 +91,7 @@ async function loadState(withMemory = true) {
   else localStorage.removeItem(PROJ_KEY);
   attachFilter(); // 恢复/刷新后绑定当前项目的筛选并回填控件（#48）
   renderAll();
+  scheduleAudit(); // 留痕稽核（页面自稽核）：渲染后异步比对 note 表述与 git 事实，矛盾处警示
   if (withMemory) await loadMemory();
 }
 
@@ -106,8 +107,9 @@ async function loadMemory() {
   renderMemory();
 }
 
-async function commit(url, method, body, msg) {
-  const payload = { ...body, expectedMtime: activeMtime() };
+async function commit(url, method, body, msg, mtime) {
+  // mtime 缺省取当前选中项目；稽核回填（#77）等后台写可显式传入目标项目 mtime
+  const payload = { ...body, expectedMtime: mtime !== undefined ? mtime : activeMtime() };
   try {
     const r = await api(url, method, payload);
     await loadState(false);
@@ -173,19 +175,148 @@ function renderProjects() {
 const GIT_ICONS = {
   pushed: '<circle cx="8" cy="10" r="4.5" fill="currentColor"/><path d="M8 6.2V1.8M5.8 4 8 1.8 10.2 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
   committed: '<circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="1.8" fill="currentColor"/>',
-  uncommitted: '<circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2.2 2"/><circle cx="8" cy="8" r="1" fill="currentColor"/>'
+  uncommitted: '<circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2.2 2"/><circle cx="8" cy="8" r="1" fill="currentColor"/>',
+  // #N 引用滞后（#73）：远端已有引用本条的提交而状态滞后——圆环内感叹号
+  lag: '<circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="7.4" y="4.8" width="1.2" height="4.2" rx="0.6" fill="currentColor"/><circle cx="8" cy="11" r="0.9" fill="currentColor"/>'
 };
 function commitBadge(it) {
-  if (it.status !== 'done') return '';
   const n = it.note || '';
   // 唯一留痕锚：「commit + hash」约定格式（bare hash / 裸「已推送」字样一律不认，
   // 避免 note 元文本——如描述本功能的验收文案——被误判）
   const m = n.match(/\bcommit\s+([0-9a-f]{7,40})\b/i);
-  if (!m) return ['uncommitted', '未提交', 'note 未记载 commit 留痕（约定格式：commit + hash），代码可能仍在工作区'];
+  // 有 commit 锚则任意状态均出徽标并参与稽核（#72 扩展：todo/doing 同样支持）；
+  // 「未提交」徽标仅对 done 行有意义——todo/doing 无留痕是常态，出徽标是噪音
+  if (!m) return it.status === 'done' ? ['uncommitted', '未提交', 'note 未记载 commit 留痕（约定格式：commit + hash），代码可能仍在工作区'] : '';
   // 「已推送」仅在 hash 之后的近邻窗口内认定，远处出现该字样不影响判定
   const after = n.slice(m.index + m[0].length, m.index + m[0].length + 80);
-  if (/已推送|已在远端/.test(after)) return ['pushed', '已推送', 'note 记载代码已推送远端'];
-  return ['committed', '已提交', 'note 记载代码已 commit（本地）'];
+  // 第 4 元为留痕 hash，供展示层稽核（note 表述 vs git 事实，见 S.audit / runAudit）收集比对
+  if (/已推送|已在远端/.test(after)) return ['pushed', '已推送', 'note 记载代码已推送远端', m[1]];
+  return ['committed', '已提交', 'note 记载代码已 commit（本地）', m[1]];
+}
+
+/* ---------- 留痕稽核（页面自稽核）：note 表述与 git 事实比对 ---------- */
+// 服务端 /api/verify-commits 判定 hash 是否真实存在、是否已在远端；
+// note 表述与事实矛盾时徽标降级为警示（虚报 / 滞后）；滞后类事实单向确定（#77）自动回填「已推送」并落盘留痕，
+// 虚报 / 失实 / 状态回退仅警示不代改（自动改反而掩盖问题）。demo / file:// 模式无 git 事实来源（__mockApi 不含该接口），稽核自动关闭。
+S.audit = { map: {}, unusable: {}, refs: {} }; // map: hash→{at,usable,exists,pushed}；unusable: hash→失败时间戳（接口失败 / 非仓库），30s 后允许重试；refs: pid→{at,map}（#N→hash 引用映射，#73）
+const AUDIT_RETRY_MS = 15 * 1000; // 探测失败（环境噪音坏窗口毫秒~秒级）后前端重试间隔：宁可持续沉默也不假阳性
+const AUDIT_MAP_TTL = 60 * 1000; // 稽核结论前端时效，过期重查（自愈）：瞬时误判（如杀软短暂锁 loose object 致 batch-check 误报 missing）不得随页面存续永久显示
+function auditVal(h) { const v = S.audit.map[h]; return v && Date.now() - v.at < AUDIT_MAP_TTL ? v : null; }
+const AUDIT_REFS_TTL = 30 * 1000; // #N 引用映射前端缓存节奏：与服务端 30s TTL 对齐
+const AUDIT_FIX_RETRY_MS = 60 * 1000; // 滞后回填失败（mtime 冲突 / 网络）后的重试间隔，防高频重写
+const auditFixAt = {}; // pid#itemId → 上次回填尝试时间戳
+let auditTimer = null;
+function scheduleAudit() {
+  clearTimeout(auditTimer);
+  auditTimer = setTimeout(runAudit, 400);
+}
+async function runAudit() {
+  if (window.__mockApi) return;
+  const byProject = new Map(); // projectId → Set(hash)：hash 属于哪个项目仓库由清单所在项目决定；空集合 = 仅取 #N 引用映射（#73）
+  const hashItems = new Map(); // projectId → Map(hash → [item,...])：滞后回填（#77）需由 hash 定位行
+  const now = Date.now();
+  for (const p of S.projects) {
+    for (const it of p.items) {
+      const b = commitBadge(it);
+      const h = b && b[3] && b[3].toLowerCase();
+      if (!h) continue;
+      if (!hashItems.has(p.id)) hashItems.set(p.id, new Map());
+      const m = hashItems.get(p.id);
+      if (!m.has(h)) m.set(h, []);
+      m.get(h).push(it);
+      if (!auditVal(h) && !(S.audit.unusable[h] && now - S.audit.unusable[h] < AUDIT_RETRY_MS)) {
+        if (!byProject.has(p.id)) byProject.set(p.id, new Set());
+        byProject.get(p.id).add(h);
+      }
+    }
+    // #N 引用映射整项目级获取（#73），与锚稽核共用同一接口；TTL 内不重复拉
+    const rc = S.audit.refs[p.id];
+    if (p.items.length && !(rc && now - rc.at < AUDIT_REFS_TTL) && !byProject.has(p.id)) {
+      byProject.set(p.id, new Set());
+    }
+  }
+  if (!byProject.size) return;
+  let changed = false;
+  for (const [pid, hs] of byProject) {
+    try {
+      const r = await api(`/api/verify-commits/${encodeURIComponent(pid)}`, 'POST', { hashes: [...hs] });
+      for (const [h, v] of Object.entries(r.results || {})) {
+        S.audit.map[h] = { at: Date.now(), ...v };
+        if (v && v.usable === false) S.audit.unusable[h] = Date.now(); // 非仓库等永久不可用情形标记，超时偶发失败下次自动重试
+        changed = true;
+      }
+      if (r.refs) {
+        if (JSON.stringify((S.audit.refs[pid] || {}).map) !== JSON.stringify(r.refs)) changed = true;
+        S.audit.refs[pid] = { at: Date.now(), map: r.refs };
+      }
+      if (await auditLagFix(pid, r.results, hashItems.get(pid))) changed = true;
+    } catch (_) { for (const h of hs) S.audit.unusable[h] = Date.now(); }
+  }
+  if (changed) renderBoard();
+}
+
+// #77 滞后回填表述（与编辑入口回填同语义）：hash 后 80 字内已是推送表述则不动（非滞后）；
+// 窗口内否定表述原位改「已推送」；无否定与滞后表述则在 commit hash 后补写「 已推送」
+function lagFixNote(note, h) {
+  const s = String(note || '');
+  const m = s.match(new RegExp('\\bcommit\\s+' + h + '\\b', 'i'));
+  if (!m) return null;
+  const start = m.index + m[0].length;
+  const after = s.slice(start, start + 80);
+  if (/已推送|已在远端/.test(after)) return null;
+  // 「未提交/未推送」否定表述失实（#79/#80）：事实已推送时原位替换为「已推送」，走补写会产出「未提交 已推送」矛盾文案；
+  // 优先于「已提交」——否定词是主动失实，已提交仅滞后但为真，替换否定词后句子仍自洽（如「已提交 xxxx 已推送」）；
+  // 多个否定词并存取更靠近 hash 的一个（最近表述才是操作者留的）
+  let ni = -1, nw = 0;
+  for (const w of ['未提交', '未推送']) {
+    const idx = after.indexOf(w);
+    if (idx >= 0 && (ni < 0 || idx < ni)) { ni = idx; nw = w.length; }
+  }
+  if (ni >= 0) return s.slice(0, start + ni) + '已推送' + s.slice(start + ni + nw);
+  const ci = after.indexOf('已提交');
+  if (ci >= 0) { const i = start + ci; return s.slice(0, i) + '已推送' + s.slice(i + 3); }
+  return s.slice(0, start) + ' 已推送' + s.slice(start);
+}
+
+// #77 稽核滞后半自动修：事实已推送而留痕未写「已推送」（'lag'，唯一事实单向确定的异常类）→
+// 自动回填后 PATCH 落盘（服务端按 src=audit-lag 写专属日志留痕）；虚报 / 失实 / 回退仍只警示不代改。
+// 用户正在编辑清单时本轮跳过，避免覆盖输入；回填失败（mtime 冲突 / 网络）60s 后下轮稽核重试
+async function auditLagFix(pid, results, hmap) {
+  if (!hmap || !results) return false;
+  const ae = document.activeElement;
+  if (ae && ae.closest && ae.closest('#items-body')) return false;
+  let fixedAny = false;
+  for (const [h, v] of Object.entries(results)) {
+    if (!v || v.usable === false || !v.exists || !v.pushed) continue;
+    for (const it of (hmap.get(h) || [])) {
+      const fk = pid + '#' + it.id;
+      if (auditFixAt[fk] && Date.now() - auditFixAt[fk] < AUDIT_FIX_RETRY_MS) continue;
+      const b = commitBadge(it);
+      if (!b || b[0] !== 'committed' || it.status === 'removed') continue;
+      const note = lagFixNote(it.note, h);
+      if (note == null || note === it.note) continue;
+      auditFixAt[fk] = Date.now();
+      const pj = S.projects.find(x => x.id === pid);
+      await commit(`/api/items/${encodeURIComponent(pid)}/${encodeURIComponent(it.id)}`, 'PATCH',
+        { note, src: 'audit-lag', srcHash: h },
+        `稽核回填：#${it.id} 事实已在远端，说明补写「已推送」（${h}）`, pj ? pj.mtime : null);
+      it.note = note;
+      fixedAny = true;
+    }
+  }
+  return fixedAny;
+}
+// 稽核结论：null=一致（或不可稽核/未返回）；'lag'=事实已推送而留痕未写已推送；
+// 'claim'=留痕称已推送而事实未推送；'invalid'=留痕 hash 在仓库中查无此对象（抄错或失实，#74）；
+// 'cross'=hash 属于其他项目仓库的提交（留痕真实、只是 commit 落在其他仓，#76，提示而非警示）
+function auditOf(hash, badge) {
+  const v = hash && auditVal(String(hash).toLowerCase());
+  if (!v || v.usable === false) return null;
+  if (!v.exists) return v.cross ? 'cross' : 'invalid'; // #74 失实警示 / #76 跨仓中性提示
+  const claimed = badge && badge[0] === 'pushed';
+  if (v.pushed && !claimed) return 'lag';
+  if (!v.pushed && claimed) return 'claim';
+  return null;
 }
 
 function renderBoard() {
@@ -236,8 +367,9 @@ function renderBoard() {
     const badge = commitBadge(it);
     // 已推送 = 终态锁定（#46）：note 是提交态唯一留痕锚（commit+hash+已推送窗口），
     // 手滑改动会掉档徽标并经自动保存同步进记忆；title/note readonly（可选中复制），
-    // 优先级/状态下拉 disabled；hover 展开仅用于查看全文
-    const ro = !!badge && badge[0] === 'pushed';
+    // 优先级/状态下拉 disabled；hover 展开仅用于查看全文。
+    // 锁定仅限 done 行——todo/doing 行称「已推送」本身即稽核异常（claim），须保持可编辑以便修正
+    const ro = it.status === 'done' && !!badge && badge[0] === 'pushed';
     const optP = PRIORITIES.map(x =>
       `<option value="${x}" ${x === it.priority ? 'selected' : ''}>${x}</option>`).join('');
     // 「已完成」只能由 Agent 按约定回写、「已移除」只能由右侧「移除」按钮完成，
@@ -246,14 +378,43 @@ function renderBoard() {
       const locked = (v === 'done' || v === 'removed') && v !== it.status;
       return `<option value="${v}" ${v === it.status ? 'selected' : ''}${locked ? ' disabled' : ''}>${l}</option>`;
     }).join('');
+    // 留痕稽核（页面自稽核）：badge 带 hash 且 git 事实与表述矛盾时，徽标降级为警示
+    // （'lag' 已在远端未写已推送 / 'claim' 称已推送但未在远端 / 'invalid' hash 查无此对象（#74）），title 给出具体差异；
+    // 'cross'（#76）hash 属于其他项目仓库、留痕真实，中性提示（--accent 蓝不加警示色）
+    const audit = badge && badge[3] ? auditOf(badge[3], badge) : null;
+    const AUDIT_TIPS = {
+      lag: `稽核异常：${badge[3]} 已在远端，留痕却未写「已推送」`,
+      claim: `稽核异常：${badge[3]} 未在远端，留痕却写「已推送」`,
+      invalid: `稽核异常：${badge[3]} 在仓库中不存在，留痕有误（抄错或失实）`
+    };
+    const crossPid = audit === 'cross' ? ((S.audit.map[String(badge[3]).toLowerCase()] || {}).cross) : null;
+    const badgeTip = audit === 'cross'
+      ? `${badge[1]}：${badge[2]}；稽核提示：${badge[3]} 是其他仓库（${crossPid || '其他项目'}）的提交，非本项目代码根，留痕真实`
+      : audit ? `${badge[1]}：${badge[2]}；${AUDIT_TIPS[audit]}` : `${badge[1]}：${badge[2]}`;
     const badgeHtml = badge
-      ? `<svg class="git-ico b-${badge[0]}" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><title>${esc(badge[1])}：${esc(badge[2])}</title>${GIT_ICONS[badge[0]]}</svg>` : '';
+      ? `<svg class="git-ico b-${badge[0]}${audit === 'cross' ? ' b-audit-cross' : audit ? ' b-audit-warn' : ''}" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><title>${esc(badgeTip)}</title>${GIT_ICONS[badge[0]]}</svg>` : '';
+    // #N 引用滞后稽核（#73；#75 放开无锚门禁）：todo/doing 行远端 commit message 已有（#N）引用本条即警示；
+    // 有锚行换「疑回退误改」文案（done 手改回待办/进行中的状态回退），lag 图标与既有徽标并排不互斥；
+    // done 行引用属正常（状态与事实一致）不警示。
+    // #78 状态回退稽核：无（#N）引用时 hash 本身即锚——note 记已推送且 git 证实已推送、行状态却是待办/进行中
+    // 同样警示（与 refLag 去重，一行只报一个 lag 图标）；事实未核实（过期/未探测/不可用）不警示宁沉默
+    const refLag = it.status !== 'done' && it.status !== 'removed'
+      ? ((S.audit.refs[p.id] || {}).map || {})[String(it.id)] : null;
+    const stLabel = (STATUSES.find(([x]) => x === it.status) || [, it.status])[1];
+    const regressed = !refLag && it.status !== 'done' && it.status !== 'removed'
+      && badge && badge[0] === 'pushed'
+      && (() => { const v = auditVal(String(badge[3]).toLowerCase()); return !!(v && v.usable && v.exists && v.pushed); })();
+    const lagHtml = refLag
+      ? `<svg class="git-ico b-lag b-audit-warn" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><title>稽核提示：远端已有引用本条的提交（${esc(String(refLag).slice(0, 7))}），${badge ? '行状态疑回退误改' : '清单状态滞后'}</title>${GIT_ICONS.lag}</svg>`
+      : regressed
+        ? `<svg class="git-ico b-lag b-audit-warn" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><title>稽核提示：${esc(badge[3])} 已在远端，行状态却为「${stLabel}」，疑回退误改</title>${GIT_ICONS.lag}</svg>`
+        : '';
     // done 行携带提交态类（b-pushed 等），供降权样式区分「已完成且已推送」的更强弱化（#42）；
     // grp-off：所属组处于折叠态（#55），CSS display:none 隐藏
     return `<tr data-id="${esc(it.id)}" class="s-${esc(it.status)}${badge ? ' b-' + esc(badge[0]) : ''}${en.off ? ' grp-off' : ''}">
       <td class="c-id mono">#${esc(it.id)}</td>
       <td><select class="cell-sel" data-field="priority" data-p="${esc(it.priority)}"${ro ? ' disabled title="已完成并推送，锁定编辑"' : ''}>${optP}</select></td>
-      <td><span class="st-wrap"><select class="cell-sel" data-field="status" data-s="${esc(it.status)}"${ro ? ' disabled title="已完成并推送，锁定编辑"' : ''}>${optS}</select>${badgeHtml}</span></td>
+      <td><span class="st-wrap"><select class="cell-sel" data-field="status" data-s="${esc(it.status)}"${ro ? ' disabled title="已完成并推送，锁定编辑"' : ''}>${optS}</select>${badgeHtml}${lagHtml}</span></td>
       <td><input class="cell-input" data-field="title" value="${esc(it.title)}" title="${esc(it.title)}"${ro ? ' readonly' : ''}></td>
       <td><input class="cell-input note" data-field="note" value="${esc(it.note)}" title="${esc(it.note)}"${ro ? ' readonly' : ''}></td>
       <td class="c-date mono">${esc(it.updated)}</td>
@@ -689,11 +850,49 @@ $('#proj-q').addEventListener('blur', () => {
   if ($('#rail-title').classList.contains('searching') && !$('#proj-q').value) $('#btn-proj-search').click();
 });
 
-$('#items-body').addEventListener('change', e => {
+// note 编辑入口稽核：保存前比对留痕表述与 git 事实——虚报（写已推送但未在远端）需确认才放行；
+// 滞后（hash 已在远端未写已推送）提示并回填修正为「已推送」；接口不可达 / 非仓库 hash 不阻断保存
+async function auditNoteDraft(draft) {
+  const m = String(draft).match(/\bcommit\s+([0-9a-f]{7,40})\b/i);
+  if (!m || window.__mockApi) return null; // demo 模式无 git 事实，稽核关闭
+  const h = m[1].toLowerCase();
+  let v = auditVal(h);
+  if (!v && !(S.audit.unusable[h] && Date.now() - S.audit.unusable[h] < AUDIT_RETRY_MS)) {
+    try {
+      const r = await api(`/api/verify-commits/${encodeURIComponent(S.active)}`, 'POST', { hashes: [h] });
+      v = r.results && r.results[h];
+      if (v) S.audit.map[h] = { at: Date.now(), ...v };
+    } catch (_) { v = null; }
+  }
+  if (!v || v.usable === false || !v.exists) return null;
+  const claimsPushed = /已推送|已在远端/.test(String(draft).slice(m.index + m[0].length, m.index + m[0].length + 80));
+  if (claimsPushed && !v.pushed) return { type: 'claim', hash: m[1] };
+  if (!claimsPushed && v.pushed) return { type: 'lag', hash: m[1] };
+  return null;
+}
+
+$('#items-body').addEventListener('change', async e => {
   const t = e.target;
   const tr = t.closest('tr');
   if (!tr || !t.dataset.field) return;
   const field = t.dataset.field;
+  if (field === 'note') {
+    const warn = await auditNoteDraft(t.value);
+    if (warn && warn.type === 'claim') {
+      if (!confirm(`稽核提示：${warn.hash} 尚未在远端（origin 未包含），note 却写「已推送」。\n仍按此表述保存？`)) {
+        t.value = t.defaultValue; return; // 取消则恢复编辑前原文
+      }
+    } else if (warn && warn.type === 'lag') {
+      // 事实已推送而留痕滞后：按约定表述回填修正（「未推送」原位改「已推送」，无该字样则在 hash 后补写）
+      const fixed = /未推送/.test(t.value)
+        ? t.value.replace(/未推送/g, '已推送')
+        : t.value.replace(new RegExp('\\bcommit\\s+' + warn.hash + '\\b', 'i'), s => s + ' 已推送');
+      if (!confirm(`稽核提示：${warn.hash} 已在远端，note 留痕仍为「${/未推送/.test(t.value) ? '未推送' : '已提交'}」。\n将修正为「已推送」后保存？`)) {
+        t.value = t.defaultValue; return;
+      }
+      t.value = fixed;
+    }
+  }
   if (field === 'priority') t.dataset.p = t.value;
   if (field === 'status') { t.dataset.s = t.value; tr.className = 's-' + t.value; }
   commit(`${activeUrl()}/${encodeURIComponent(tr.dataset.id)}`, 'PATCH',
