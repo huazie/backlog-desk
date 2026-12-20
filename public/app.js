@@ -195,6 +195,23 @@ function commitBadge(it) {
   return ['committed', '已提交', 'note 记载代码已 commit（本地）', m[1]];
 }
 
+// #83 词间矛盾检测：hash 后 80 字窗口内互斥状态词并存——「已推送 待推送（…均未 push）」这类
+// 推送后更新留痕时只追加新表述、未清理旧文案的残留句。commitBadge 按最强表述定徽标，事实恰相符时
+// 残留完全不可见（稽核只查表述 vs git 事实，不查句内自洽），此处补上句内矛盾这一维。纯文本检查，
+// 不依赖 git 事实；与既有稽核结论并排展示不互斥。互斥组：推送态（已推送/已在远端）vs 未推送态（未推送/待推送）、
+// 推送态 vs 未提交、提交态（已提交）vs 未提交；「已提交+已推送」「已提交+待推送」为递进/相容表述不算矛盾
+function noteContradiction(it) {
+  const s = String(it.note || '');
+  const m = s.match(/\bcommit\s+([0-9a-f]{7,40})\b/i);
+  if (!m) return null;
+  const w = s.slice(m.index + m[0].length, m.index + m[0].length + 80);
+  const push = /已推送|已在远端/.test(w), npush = /未推送|待推送/.test(w);
+  if (push && npush) return '已推送与未推送/待推送并存';
+  if (push && /未提交/.test(w)) return '已推送与未提交并存';
+  if (/已提交/.test(w) && /未提交/.test(w)) return '已提交与未提交并存';
+  return null;
+}
+
 /* ---------- 留痕稽核（页面自稽核）：note 表述与 git 事实比对 ---------- */
 // 服务端 /api/verify-commits 判定 hash 是否真实存在、是否已在远端；
 // note 表述与事实矛盾时徽标降级为警示（虚报 / 滞后）；滞后类事实单向确定（#77）自动回填「已推送」并落盘留痕，
@@ -269,7 +286,8 @@ function auditWarnOf(it, p) {
     && b && b[0] === 'pushed'
     && (() => { const v = auditVal(String(b[3]).toLowerCase()); return !!(v && v.usable && v.exists && v.pushed); })();
   if (regressed) return 'regressed';
-  return null;
+  // #83 词间矛盾：事实类警示优先（更严重），纯文本矛盾兜底——事实相符的残留句也要计数
+  return b && b[3] && noteContradiction(it) ? 'contradict' : null;
 }
 
 // #82 手动稽核（项目行 ⟳ 按钮）：清前端结论缓存 + 服务端 force 清缓存重测该项目——
@@ -287,7 +305,7 @@ async function forceAudit(pid) {
     }
     delete S.audit.refs[pid];
     await runAudit(pid); // map/refs 已清 → 全部重查；结论写入后 changed=true 自动渲染；forcePid 让服务端同步清缓存重测
-    const N = { lag: '滞后', claim: '虚报', invalid: '失实', reflag: '引用滞后', regressed: '状态回退' };
+    const N = { lag: '滞后', claim: '虚报', invalid: '失实', reflag: '引用滞后', regressed: '状态回退', contradict: '词间矛盾' };
     const kinds = {};
     let bad = 0;
     for (const it of p.items) {
@@ -457,12 +475,18 @@ function renderBoard() {
       : regressed
         ? `<svg class="git-ico b-lag b-audit-warn" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><title>稽核提示：${esc(badge[3])} 已在远端，行状态却为「${stLabel}」，疑回退误改</title>${GIT_ICONS.lag}</svg>`
         : '';
+    // #83 词间矛盾：窗口内互斥状态词并存（如「已推送 待推送（均未 push）」残留句），与事实类稽核并排展示；
+    // 纯文本检查不依赖 git 事实，事实相符也警示（最强表述定徽标后残留不可见正是盲区）
+    const contra = badge && badge[3] ? noteContradiction(it) : null;
+    const contraHtml = contra
+      ? `<svg class="git-ico b-audit-warn" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><title>稽核警示：note 留痕表述自相矛盾——${esc(contra)}，疑推送后未清理旧表述，建议人工清理</title>${GIT_ICONS.lag}</svg>`
+      : '';
     // done 行携带提交态类（b-pushed 等），供降权样式区分「已完成且已推送」的更强弱化（#42）；
     // grp-off：所属组处于折叠态（#55），CSS display:none 隐藏
     return `<tr data-id="${esc(it.id)}" class="s-${esc(it.status)}${badge ? ' b-' + esc(badge[0]) : ''}${en.off ? ' grp-off' : ''}">
       <td class="c-id mono">#${esc(it.id)}</td>
       <td><select class="cell-sel" data-field="priority" data-p="${esc(it.priority)}"${ro ? ' disabled title="已完成并推送，锁定编辑"' : ''}>${optP}</select></td>
-      <td><span class="st-wrap"><select class="cell-sel" data-field="status" data-s="${esc(it.status)}"${ro ? ' disabled title="已完成并推送，锁定编辑"' : ''}>${optS}</select>${badgeHtml}${lagHtml}</span></td>
+      <td><span class="st-wrap"><select class="cell-sel" data-field="status" data-s="${esc(it.status)}"${ro ? ' disabled title="已完成并推送，锁定编辑"' : ''}>${optS}</select>${badgeHtml}${lagHtml}${contraHtml}</span></td>
       <td><input class="cell-input" data-field="title" value="${esc(it.title)}" title="${esc(it.title)}"${ro ? ' readonly' : ''}></td>
       <td><input class="cell-input note" data-field="note" value="${esc(it.note)}" title="${esc(it.note)}"${ro ? ' readonly' : ''}></td>
       <td class="c-date mono">${esc(it.updated)}</td>
@@ -907,6 +931,9 @@ async function auditNoteDraft(draft) {
   const m = String(draft).match(/\bcommit\s+([0-9a-f]{7,40})\b/i);
   if (!m || window.__mockApi) return null; // demo 模式无 git 事实，稽核关闭
   const h = m[1].toLowerCase();
+  // #83 词间矛盾先行（纯文本判定，不依赖 git 事实）：互斥状态词并存需确认才放行
+  const contra = noteContradiction({ note: draft });
+  if (contra) return { type: 'contradict', hash: m[1], msg: contra };
   let v = auditVal(h);
   if (!v && !(S.audit.unusable[h] && Date.now() - S.audit.unusable[h] < AUDIT_RETRY_MS)) {
     try {
@@ -932,6 +959,11 @@ $('#items-body').addEventListener('change', async e => {
     if (warn && warn.type === 'claim') {
       if (!confirm(`稽核提示：${warn.hash} 尚未在远端（origin 未包含），note 却写「已推送」。\n仍按此表述保存？`)) {
         t.value = t.defaultValue; return; // 取消则恢复编辑前原文
+      }
+    } else if (warn && warn.type === 'contradict') {
+      // #83 词间矛盾：句内互斥状态词并存（残留句），确认才放行；清理后保存则无感通过
+      if (!confirm(`稽核提示：note 留痕表述自相矛盾（${warn.msg}），疑推送后未清理旧表述。\n仍按此表述保存？`)) {
+        t.value = t.defaultValue; return;
       }
     } else if (warn && warn.type === 'lag') {
       // 事实已推送而留痕滞后：按约定表述回填修正（「未推送」原位改「已推送」，无该字样则在 hash 后补写）
