@@ -84,6 +84,14 @@
       "memoryRoot": "~/.qoder/projects/-demo-projects-sample-qoder/memory",
       "agent": "qoder",
       "dailyFiles": ["2026-11-12.md"]
+    },
+    {
+      "id": "sample-codearts",
+      "name": "sample-codearts 数据管道示例",
+      "projectRoot": "{{DEMO}}/sample-codearts",
+      "memoryRoot": "~/.codeartsdoer/memory/-demo-projects-sample-codearts",
+      "agent": "codearts",
+      "dailyFiles": ["2026-11-13.md"]
     }
   ]
 }
