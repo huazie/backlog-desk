@@ -129,9 +129,33 @@ Empty = the adapter does not support dispatch (e.g. workbuddy has no headless CL
 - Exit code 0 → card marked "dispatched"; failure or timeout → back to pending with the reason shown, retryable;
 - Once the Agent marks the backlog item `done`, the task card closes automatically.
 
+## List Self-Audit
+
+The workbench periodically compares the commit-trace wording in backlog notes against the actual git repository state (server-side `/api/verify-commits`; git calls run in a dedicated isolated worker that self-terminates on repeated failures and is respawned by the server), rendering badges and warning icons per row across six conclusion types:
+
+| Conclusion | Trigger | Handling |
+|---|---|---|
+| False claim | note says "pushed / in remote / pushed to remote" but the commit is actually not pushed | Warning only; confirm dialog intercepts on edit-save |
+| Invalid trace | The traced hash does not exist in the repository | Badge turns warning color (typo or false record) |
+| Lag | A remote commit message already references `(#N)`, or the row's hash is actually pushed, while the row status / note hasn't caught up | **The only auto-fix type**: wording is backfilled to "pushed" per git facts, with a dedicated log trace |
+| Status regression | A pushed row is changed back to todo / in progress | Warning only (never auto-restores `done`, to avoid killing intentional reopens) |
+| Cross-repo trace | The change happened in another repo: the hash is probed against other projects' roots, the parent-repo chain and sibling repos in turn | Neutral notice "a commit of another repo, the trace is genuine" |
+| Wording contradiction | Mutually exclusive status words coexist within one 80-char window (e.g. "pushed not pushed") | Separate warning; when the hash is actually pushed, stale words are removed and punctuation repaired automatically |
+
+Auto-fix only walks the "fact is one-way certain" safe subset: lag backfills per git facts, contradiction removes stale words (never downgrades by deleting "pushed"; false claims are always left to humans); the wording dictionaries (claim words and negative variants: not / pending / haven't / not yet pushed etc.) live in one unified place — extending words means editing one spot.
+
+**Manual audit**: the ⟳ button on a project row clears that project's frontend conclusions and the server's three caches (verdicts / remote commit set / cross-repo), then re-tests immediately; a toast summarizes "N warnings (per-type counts)" or "all consistent" — mid-run differences like a push from another machine, remote rewrites or note edits don't have to wait for cache expiry.
+
+**Switches & interval** ("Tracking" drawer; project-level config fields of the same names override the globals):
+
+- `autoAudit` auto audit: on by default; when off only manual ⟳ remains, and lag backfill stops with it;
+- `auditIntervalSec` audit interval: 30~600 seconds, default 60 (the lower bound aligns with the server's 30-second verdict cache; smaller values just re-fetch cached results).
+
+Audit is disabled automatically in demo mode and file:// static builds.
+
 ## Cross-Platform
 
-Supports Windows / Linux / macOS with Node ≥ 18; CI runs the same 95 regression checks on 3 systems × 4 Node versions (18 / 20 / 22 / 24).
+Supports Windows / Linux / macOS with Node ≥ 18; CI runs the same 179 regression checks on 3 systems × 4 Node versions (18 / 20 / 22 / 24).
 
 - Paths consistently use `path.join` / `path.resolve`; `~/` expansion detects the separator per platform, and absolute paths in configs are validated in both POSIX and Windows forms.
 - When writing memory files back, the **original file's CRLF / LF style is preserved** — a Windows CRLF backlog is never converted into mixed line endings; content outside the block is preserved byte for byte.
@@ -154,15 +178,15 @@ Verification (recommended: one command, no server needed in advance):
 npm test
 ```
 
-`npm test` creates two sanitized fixture projects in the system temp directory, starts an isolated service, runs the three regression suites in order (19 + 39 + 37 checks), then shuts the service down and deletes the temp directory — no real project memories are read or written.
+`npm test` creates two sanitized fixture projects in the system temp directory, starts an isolated service, runs the four regression suites in order (38 + 40 + 37 + 64 checks, the last one being the audit regression), then shuts the service down and deletes the temp directory — no real project memories are read or written.
 
 Local verification against real projects (requires `npm start` first; temporarily modifies the project list registered in `config/workbench.json` and restores it from a snapshot afterwards):
 
 ```bash
-npm run test:local         # equivalent to running tests/smoke.js, sync-check.js and track-check.js in order
+npm run test:local         # equivalent to running tests/smoke.js, sync-check.js, track-check.js and audit-check.js in order
 ```
 
-All three scripts automatically restore the config, `history.jsonl` and temp directories afterwards, leaving no verification traces.
+All four scripts automatically restore the config, `history.jsonl` and temp directories afterwards, leaving no verification traces.
 
 ## Features
 
@@ -179,4 +203,6 @@ All three scripts automatically restore the config, `history.jsonl` and temp dir
 | Auto refresh | File changes in the memory directory refresh the workbench automatically (SSE main channel + 10s polling fallback); typing in the table is never interrupted |
 | Drift indicator | A banner above the table shows "backlog and mirror consistent / needs calibration / no baseline", with one-click calibration |
 | Pending task cards | Generated when an item is added or moves to "in progress"; click "Copy Instructions" and paste into an Agent session, "Done" closes the card; adapters with a dispatch command can execute cards automatically (see "Task Card Dispatch" below), and task cards carry a dispatch status badge with "Dispatch Now" and "Dispatch Log" actions |
-| Tracking settings | "Tracking" at the top → three switches plus the current number of watched directories and alerts |
+| Audit badges | done / todo / doing rows are periodically compared between the note trace and git facts, rendering six conclusion badges (false claim / invalid / lag / regression / cross-repo / wording contradiction); lag and contradiction auto-fix within the safe subset (see "List Self-Audit") |
+| Manual audit | The ⟳ button on a project row: clears frontend conclusions and the server's three caches and re-tests immediately, with a toast summary of per-type warnings |
+| Tracking settings | "Tracking" at the top → four switches (auto refresh / auto calibrate / auto audit / generate task cards) + audit interval input (30~600 seconds) + the current number of watched directories and alerts; project-level config fields of the same names override the globals |

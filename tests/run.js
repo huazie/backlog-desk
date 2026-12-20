@@ -12,7 +12,7 @@ const { spawn } = require('child_process');
 const { createFixture } = require('./fixture.js');
 
 const ROOT = path.resolve(__dirname, '..');
-const SCRIPTS = ['smoke.js', 'sync-check.js', 'track-check.js'];
+const SCRIPTS = ['smoke.js', 'sync-check.js', 'track-check.js', 'audit-check.js'];
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 function freePort() {
