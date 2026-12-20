@@ -223,6 +223,19 @@ function auditVal(h) { const v = S.audit.map[h]; return v && Date.now() - v.at <
 const AUDIT_REFS_TTL = 30 * 1000; // #N 引用映射前端缓存节奏：与服务端 30s TTL 对齐
 const AUDIT_FIX_RETRY_MS = 60 * 1000; // 滞后回填失败（mtime 冲突 / 网络）后的重试间隔，防高频重写
 const auditFixAt = {}; // pid#itemId → 上次回填尝试时间戳
+// #84 自动稽核开关与周期：autoAudit 默认开（项目级同名字段可覆盖），auditIntervalSec 30~600 秒（默认 60）。
+// 周期重测补盲区：页面静挂、磁盘无变化时原本只在加载/mtime 变化时稽核，结论 60s TTL 过期也不重查；
+// 下限 30s 对齐服务端 verify 缓存节奏（更小只是白打接口拿缓存）。关闭后仅项目行 ⟳ 手动重测（forcePid 不受开关限制），
+// 连带停 #77 滞后自动回填（它属于稽核链路，会写清单文件）
+const AUDIT_INTERVAL_DEF = 60;
+function auditEnabledFor(p) { return p && p.autoAudit !== undefined ? p.autoAudit !== false : S.config?.autoAudit !== false; }
+function auditIntervalSec() { const v = Number(S.config?.auditIntervalSec); return Number.isFinite(v) && v >= 30 ? Math.min(600, Math.round(v)) : AUDIT_INTERVAL_DEF; }
+let auditLoopTimer = null;
+function setupAuditLoop() {
+  clearInterval(auditLoopTimer);
+  if (window.__mockApi) return; // demo / file:// 模式无 git 事实源，稽核本就关闭
+  auditLoopTimer = setInterval(() => runAudit(), auditIntervalSec() * 1000);
+}
 let auditTimer = null;
 function scheduleAudit() {
   clearTimeout(auditTimer);
@@ -234,6 +247,7 @@ async function runAudit(forcePid) { // #82：传 pid 时服务端按 force 清�
   const hashItems = new Map(); // projectId → Map(hash → [item,...])：滞后回填（#77）需由 hash 定位行
   const now = Date.now();
   for (const p of S.projects) {
+    if (!auditEnabledFor(p) && forcePid !== p.id) continue; // #84 自动稽核关闭的项目跳过；手动 ⟳（forcePid）不受开关限制
     for (const it of p.items) {
       const b = commitBadge(it);
       const h = b && b[3] && b[3].toLowerCase();
@@ -748,6 +762,8 @@ function openTrackForm() {
   $('#drawer-body').innerHTML = `<form id="form-track" class="form">
     ${box('autoWatch', '自动感知', '监听各项目记忆目录，Agent 改动清单后看板通过 SSE 自动刷新；关闭后只能手动点「刷新」。')}
     ${box('autoCalibrate', '自动校准', 'Agent 直接改清单时，自动幂等校准 MEMORY.md 状态镜像并往当天日志追加一行。依赖「记忆同步」开关；关闭后看板只提示「待校准」。')}
+    ${box('autoAudit', '自动稽核', '周期比对 note 留痕表述与 git 事实并警示（#72~#83），含滞后自动回填（会写清单文件补「已推送」）；关闭后仅项目行 ⟳ 手动重测。')}
+    <div class="ck ck-num"><input type="checkbox" class="ck-ghost" aria-hidden="true" tabindex="-1"><span><div class="ck-num-row"><b>稽核周期（秒）</b><input type="number" data-num="auditIntervalSec" min="30" max="600" step="10" value="${cfg.auditIntervalSec ?? 60}"></div><small>范围 30~600 秒，默认 60；下限对齐服务端判定缓存节奏，更小只会重复拿缓存。</small></span></div>
     ${box('autoTask', '生成任务卡', '新增改造项或状态转为「进行中」时生成一张 pending 任务卡，供手动复制指令派发；不会自动唤起 Agent。')}
     <div class="hint">当前监听 ${S.track?.watchDirs?.length ?? 0} 个记忆目录${warnings}。项目可单独用同名配置字段覆盖全局开关。约定见各项目记忆目录的「改造清单协作约定.md」。</div>
     <div class="form-actions"><button type="submit" class="btn primary">保存</button></div>
@@ -757,8 +773,12 @@ function openTrackForm() {
     e.preventDefault();
     const next = { ...cfg };
     for (const el of document.querySelectorAll('[data-flag]')) next[el.dataset.flag] = el.checked;
-    await saveConfig(next, '跟踪设置已保存');
-    connectEvents();
+    for (const el of document.querySelectorAll('[data-num]')) { // #84 稽核周期：钳制 30~600，非法回退默认 60
+      const v = Number(el.value);
+      next[el.dataset.num] = Number.isFinite(v) && v >= 30 ? Math.min(600, Math.round(v)) : AUDIT_INTERVAL_DEF;
+    }
+    const ok = await saveConfig(next, '跟踪设置已保存');
+    if (ok) { connectEvents(); setupAuditLoop(); } // 周期/开关变更立即生效
   });
 }
 
@@ -1383,4 +1403,4 @@ document.documentElement.dataset.theme = localStorage.getItem('pbw-theme') || 'l
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(syncTopbar);
 })();
 
-loadState().then(() => { connectEvents(); startPulse(); window.__syncTopbar && window.__syncTopbar(); }).catch(e => toast('加载失败：' + e.message, 'err'));
+loadState().then(() => { connectEvents(); startPulse(); setupAuditLoop(); window.__syncTopbar && window.__syncTopbar(); }).catch(e => toast('加载失败：' + e.message, 'err'));

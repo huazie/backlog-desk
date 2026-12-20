@@ -580,6 +580,11 @@ select.cell-sel {
 .form .ck span, .agent-body .ck span { display: grid; gap: 2px; }
 .form .ck b, .agent-body .ck b { font-weight: 500; color: var(--text); }
 .form .ck small, .agent-body .ck small { color: var(--text-3); font-size: 11px; line-height: 1.55; }
+/* #84 稽核周期行：幽灵 checkbox 仅占位（与真实 checkbox 同宽），使标题/说明文字列与上方开关行对齐 */
+.form .ck-num { cursor: default; }
+.form .ck-num .ck-ghost { visibility: hidden; } /* 保持布局盒但不可见不可交互 */
+.form .ck-num-row { display: flex; align-items: center; gap: 8px; }
+.form .ck-num-row input[type="number"] { width: 72px; font-variant-numeric: tabular-nums; }
 .agent-body .ck input:disabled { opacity: .45; }
 .agent-body .ck:has(input:disabled) { cursor: not-allowed; }
 .agent-body .ck:has(input:disabled) b { color: var(--text-3); font-weight: 400; }
