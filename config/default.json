@@ -46,6 +46,20 @@
       "dailyFile": "{date}.md",
       "dispatchCommand": ""
     },
+    "codearts": {
+      "label": "CodeArts",
+      "skillDir": ".codeartsdoer",
+      "memoryDir": "",
+      "memoryHint": "项目级记忆位于用户级 ~/.codeartsdoer/memory/<项目key>/（项目 key 由项目路径编码生成：盘符冒号与路径分隔符替换为连字符，实测 E:\\fleaworkspace\\flea-framework → E--fleaworkspace-flea-framework，目录内直接是 MEMORY.md），memoryRoot 直指该目录；个人级记忆在 ~/.codeartsdoer/codearts-data/opencode.db（SQLite 库，不参与工作台）；协作约定 skill 安装到项目根 .codeartsdoer/skills/（个人级 ~/.codeartsdoer/skills）；仅智能体模式支持记忆；无公开 headless CLI 不支持自动派发",
+      "backlogFile": "改造清单.md",
+      "contextFiles": [
+        "MEMORY.md"
+      ],
+      "syncFile": "MEMORY.md",
+      "dailyPattern": "^\\d{4}-\\d{2}-\\d{2}\\.md$",
+      "dailyFile": "{date}.md",
+      "dispatchCommand": ""
+    },
     "dsh": {
       "label": "DeepSeek Harness",
       "skillDir": ".dsh",
