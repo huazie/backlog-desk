@@ -164,6 +164,7 @@ function renderProjects() {
       <span class="proj-name">${esc(p.name)}</span>
       <span class="proj-meta">${esc(p.agentLabel)} · <span class="nb">${p.items.length} 项</span> · <span class="nb">待处理 ${pending}</span></span>
       <span class="proj-path ${bad ? 'bad' : ''}">${bad ? '路径异常，请检查配置' : noBacklog ? '清单未创建（首次协作或添加改造项时生成）' : '记忆根可达'}</span>
+      <button class="op op-audit${S.audit.busy[p.id] ? ' busy' : ''}" data-audit-project="${esc(p.id)}" title="${S.audit.busy[p.id] ? '稽核中…' : '手动稽核：清缓存重测 git 事实，立即出最新结论'}">⟳</button>
       <button class="op" data-edit-project="${esc(p.id)}" title="编辑项目">✎</button>
     </div>`;
   }).join('') || emptyHint;
@@ -198,7 +199,7 @@ function commitBadge(it) {
 // 服务端 /api/verify-commits 判定 hash 是否真实存在、是否已在远端；
 // note 表述与事实矛盾时徽标降级为警示（虚报 / 滞后）；滞后类事实单向确定（#77）自动回填「已推送」并落盘留痕，
 // 虚报 / 失实 / 状态回退仅警示不代改（自动改反而掩盖问题）。demo / file:// 模式无 git 事实来源（__mockApi 不含该接口），稽核自动关闭。
-S.audit = { map: {}, unusable: {}, refs: {} }; // map: hash→{at,usable,exists,pushed}；unusable: hash→失败时间戳（接口失败 / 非仓库），30s 后允许重试；refs: pid→{at,map}（#N→hash 引用映射，#73）
+S.audit = { map: {}, unusable: {}, refs: {}, busy: {} }; // map: hash→{at,usable,exists,pushed}；unusable: hash→失败时间戳（接口失败 / 非仓库），30s 后允许重试；refs: pid→{at,map}（#N→hash 引用映射，#73）；busy: pid→true 手动稽核进行中（⟳ 转圈加载，#82）
 const AUDIT_RETRY_MS = 15 * 1000; // 探测失败（环境噪音坏窗口毫秒~秒级）后前端重试间隔：宁可持续沉默也不假阳性
 const AUDIT_MAP_TTL = 60 * 1000; // 稽核结论前端时效，过期重查（自愈）：瞬时误判（如杀软短暂锁 loose object 致 batch-check 误报 missing）不得随页面存续永久显示
 function auditVal(h) { const v = S.audit.map[h]; return v && Date.now() - v.at < AUDIT_MAP_TTL ? v : null; }
@@ -210,7 +211,7 @@ function scheduleAudit() {
   clearTimeout(auditTimer);
   auditTimer = setTimeout(runAudit, 400);
 }
-async function runAudit() {
+async function runAudit(forcePid) { // #82：传 pid 时服务端按 force 清缓存重测（手动稽核），其余走 30s 缓存
   if (window.__mockApi) return;
   const byProject = new Map(); // projectId → Set(hash)：hash 属于哪个项目仓库由清单所在项目决定；空集合 = 仅取 #N 引用映射（#73）
   const hashItems = new Map(); // projectId → Map(hash → [item,...])：滞后回填（#77）需由 hash 定位行
@@ -239,7 +240,7 @@ async function runAudit() {
   let changed = false;
   for (const [pid, hs] of byProject) {
     try {
-      const r = await api(`/api/verify-commits/${encodeURIComponent(pid)}`, 'POST', { hashes: [...hs] });
+      const r = await api(`/api/verify-commits/${encodeURIComponent(pid)}`, 'POST', { hashes: [...hs], ...(forcePid === pid ? { force: true } : {}) });
       for (const [h, v] of Object.entries(r.results || {})) {
         S.audit.map[h] = { at: Date.now(), ...v };
         if (v && v.usable === false) S.audit.unusable[h] = Date.now(); // 非仓库等永久不可用情形标记，超时偶发失败下次自动重试
@@ -255,6 +256,53 @@ async function runAudit() {
   if (changed) renderBoard();
 }
 
+// #82 手动稽核统计口径：返回行级稽核警示种类（null=一致），与渲染处判定（auditOf / refLag / #78 regressed）一致；
+// 渲染处判定若调整须同步此处，避免按钮摘要与图标不符
+function auditWarnOf(it, p) {
+  const b = commitBadge(it);
+  const a = b && b[3] ? auditOf(b[3], b) : null;
+  if (a && a !== 'cross') return a; // lag / claim / invalid
+  const refLag = it.status !== 'done' && it.status !== 'removed'
+    ? ((S.audit.refs[p.id] || {}).map || {})[String(it.id)] : null;
+  if (refLag) return 'reflag';
+  const regressed = !refLag && it.status !== 'done' && it.status !== 'removed'
+    && b && b[0] === 'pushed'
+    && (() => { const v = auditVal(String(b[3]).toLowerCase()); return !!(v && v.usable && v.exists && v.pushed); })();
+  if (regressed) return 'regressed';
+  return null;
+}
+
+// #82 手动稽核（项目行 ⟳ 按钮）：清前端结论缓存 + 服务端 force 清缓存重测该项目——
+// 运行中出现差异（另一端 push / 远端重写 / note 改动）不等 60s/30s TTL 立即出最新结论；完成后 toast 摘要
+async function forceAudit(pid) {
+  const p = S.projects.find(x => x.id === pid);
+  if (!p || S.audit.busy[pid]) return; // 进行中防重复触发
+  S.audit.busy[pid] = true;
+  renderProjects(); // ⟳ 立即进入转圈加载态（点击零反馈 → 有明确的进行中信号）；按钮在侧栏，由 renderProjects 渲染
+  try {
+    for (const it of p.items) {
+      const b = commitBadge(it);
+      const h = b && b[3] && String(b[3]).toLowerCase();
+      if (h) { delete S.audit.map[h]; delete S.audit.unusable[h]; }
+    }
+    delete S.audit.refs[pid];
+    await runAudit(pid); // map/refs 已清 → 全部重查；结论写入后 changed=true 自动渲染；forcePid 让服务端同步清缓存重测
+    const N = { lag: '滞后', claim: '虚报', invalid: '失实', reflag: '引用滞后', regressed: '状态回退' };
+    const kinds = {};
+    let bad = 0;
+    for (const it of p.items) {
+      const w = auditWarnOf(it, p);
+      if (w) { bad++; kinds[N[w]] = (kinds[N[w]] || 0) + 1; }
+    }
+    toast(bad
+      ? `手动稽核完成：${bad} 处警示（${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join('、')}）`
+      : '手动稽核完成：全部一致', bad ? 'err' : undefined);
+  } finally {
+    delete S.audit.busy[pid];
+    renderProjects(); // 恢复 ⟳ 常态（结论渲染由 runAudit 的 changed 负责，此处仅复位侧栏按钮）
+  }
+}
+
 // #77 滞后回填表述（与编辑入口回填同语义）：hash 后 80 字内已是推送表述则不动（非滞后）；
 // 窗口内否定表述原位改「已推送」；无否定与滞后表述则在 commit hash 后补写「 已推送」
 function lagFixNote(note, h) {
@@ -264,8 +312,8 @@ function lagFixNote(note, h) {
   const start = m.index + m[0].length;
   const after = s.slice(start, start + 80);
   if (/已推送|已在远端/.test(after)) return null;
-  // 「未提交/未推送」否定表述失实（#79/#80）：事实已推送时原位替换为「已推送」，走补写会产出「未提交 已推送」矛盾文案；
-  // 优先于「已提交」——否定词是主动失实，已提交仅滞后但为真，替换否定词后句子仍自洽（如「已提交 xxxx 已推送」）；
+  // 「未提交/未推送/待推送」否定表述失实（#79/#80）：事实已推送时原位替换为「已推送」，走补写会产出
+  // 「未提交 已推送」矛盾文案；优先于「已提交」——否定词是主动失实，已提交仅滞后但为真，替换否定词后句子仍自洽；
   // 多个否定词并存取更靠近 hash 的一个（最近表述才是操作者留的）
   let ni = -1, nw = 0;
   for (const w of ['未提交', '未推送']) {
@@ -809,6 +857,9 @@ function openAgentForm() {
 }
 
 $('#project-list').addEventListener('click', e => {
+  // #82 手动稽核入口：项目行 ⟳ 按钮，清缓存重测该项目 git 事实
+  const au = e.target.closest('[data-audit-project]');
+  if (au) { forceAudit(au.dataset.auditProject); return; }
   // 显式编辑入口：点卡片右上角 ✎ 打开配置抽屉并展开该项目卡片
   const ed = e.target.closest('[data-edit-project]');
   if (ed) { openProjectsForm(ed.dataset.editProject); return; }

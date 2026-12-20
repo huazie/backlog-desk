@@ -213,12 +213,15 @@ a { color: var(--accent); }
 }
 .proj:hover { background: var(--surface-2); }
 .proj.active { background: var(--accent-soft); border-color: var(--accent); }
-.proj-name { display: block; font-size: 13px; font-weight: 500; word-break: break-all; padding-right: 22px; }
+.proj-name { display: block; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; padding-right: 32px; } /* 预留 ⟳+✎ 两按钮宽；anywhere 优先在连字符/空格等正常断点断行，避免逐字硬断出孤字 */
 .proj-meta { display: block; color: var(--text-2); font-size: 11px; margin-top: 2px; }
 .proj-meta .nb { white-space: nowrap; } /* 「N 项 / 待处理 N」整体断行，数字不被挤到下一行 */
 .proj-path { display: block; font-size: 11px; margin-top: 3px; color: var(--ok); }
 .proj-path.bad { color: var(--danger); }
-.proj .op { position: absolute; top: 7px; right: 7px; }
+.proj .op { position: absolute; top: 7px; right: 3px; }
+.proj .op-audit { right: 25px; } /* #82 手动稽核按钮：与编辑按钮并排 */
+.proj .op-audit.busy { pointer-events: none; opacity: .55; animation: audit-spin .8s linear infinite; } /* #82 稽核进行中：转圈加载，防重复点击 */
+@keyframes audit-spin { to { transform: rotate(360deg); } }
 .rail-foot { margin: 14px 6px; font-size: 11px; color: var(--text-3); }
 
 .board { min-width: 0; overflow-y: auto; padding: 0 20px 40px; --title-sticky-h: 50px; }
@@ -623,7 +626,7 @@ select.cell-sel {
   .rail-title { margin: 0 4px 4px; }
   #project-list { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
   .proj { flex: none; width: 178px; margin: 0; padding: 7px 10px; box-sizing: border-box; }
-  .proj-name { padding-right: 22px; }
+  .proj-name { padding-right: 32px; } /* 同桌面端：预留 ⟳+✎ 两按钮宽 */
   .rail-foot { margin: 6px 6px 2px; } /* 内容保留（用户确认），仅收紧行距 */
   /* 标题下「代码/清单」两行长路径：#51 曾隐藏，用户确认恢复展示（#58） */
   /* 顶部 padding 收进吸顶标题盒（#54），--title-sticky-h 同步其盒高 14+25.6+6 */

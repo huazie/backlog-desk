@@ -1172,6 +1172,14 @@ const server = http.createServer(async (req, res) => {
         .map(h => String(h || '').trim())
         .filter(h => /^[0-9a-f]{7,40}$/i.test(h)))].slice(0, 200);
       const root = path.resolve(expandHome(p.projectRoot));
+      // #82 手动稽核 force：清该项目代码根的全部稽核缓存（判定 / 远端全集 / 跨仓探测），
+      // 强制 spawn git 重测——运行中出现差异（如另一端 push、远端被重写）时不等 TTL 立即出结论
+      if (body.force) {
+        for (const k of [...verifyCache.keys()]) if (k.startsWith(root + '::')) verifyCache.delete(k);
+        revSetCache.delete(root);
+        const hs = hashes.map(h => h.toLowerCase());
+        for (const k of [...crossCache.keys()]) if (hs.some(h => k.endsWith('::' + h))) crossCache.delete(k);
+      }
       const { results, refs } = await verifyBatch(root, hashes);
       // #76：本项目查无的 hash 到其他项目代码根找一圈，找到则标注 cross: pid（留痕真实、跨仓）
       const missing = Object.entries(results)
