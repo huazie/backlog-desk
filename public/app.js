@@ -282,6 +282,7 @@ async function runAudit(forcePid) { // #82：传 pid 时服务端按 force 清�
         S.audit.refs[pid] = { at: Date.now(), map: r.refs };
       }
       if (await auditLagFix(pid, r.results, hashItems.get(pid))) changed = true;
+      if (await auditContradictFix(pid, r.results, hashItems.get(pid))) changed = true; // #85 矛盾清理：事实已推送时删窗口内陈旧态词
     } catch (_) { for (const h of hs) S.audit.unusable[h] = Date.now(); }
   }
   if (changed) renderBoard();
@@ -344,11 +345,11 @@ function lagFixNote(note, h) {
   const start = m.index + m[0].length;
   const after = s.slice(start, start + 80);
   if (/已推送|已在远端/.test(after)) return null;
-  // 「未提交/未推送/待推送」否定表述失实（#79/#80）：事实已推送时原位替换为「已推送」，走补写会产出
+  // 「未提交/未推送/待推送」否定表述失实（#79/#80，#85 补待推送）：事实已推送时原位替换为「已推送」，走补写会产出
   // 「未提交 已推送」矛盾文案；优先于「已提交」——否定词是主动失实，已提交仅滞后但为真，替换否定词后句子仍自洽；
   // 多个否定词并存取更靠近 hash 的一个（最近表述才是操作者留的）
   let ni = -1, nw = 0;
-  for (const w of ['未提交', '未推送']) {
+  for (const w of ['未提交', '未推送', '待推送']) {
     const idx = after.indexOf(w);
     if (idx >= 0 && (ni < 0 || idx < ni)) { ni = idx; nw = w.length; }
   }
@@ -386,6 +387,60 @@ async function auditLagFix(pid, results, hmap) {
   }
   return fixedAny;
 }
+// #85 矛盾清理文本变换：仅删与「已推送」互斥的陈旧态词（未推送/待推送/未提交），绝不删已推送/已在远端做降级
+// （降级属虚报类，事实可能刚变，仍走人判）。删词后修补悬空标点/空括号/重复空白/句尾标点；
+// 变换后自校验：矛盾判定须清零且徽标仍为已推送/已提交（主表述幸存），否则放弃不动
+function contradictFixNote(note, h) {
+  const s = String(note || '');
+  const m = s.match(new RegExp('\\bcommit\\s+' + h + '\\b', 'i'));
+  if (!m) return null;
+  const start = m.index + m[0].length;
+  const seg = s.slice(start, start + 80);
+  const cut = seg
+    .replace(/未\s*push|待\s*push/gi, '已推送') // push 短语原位换「已推送」保同缀
+    .replace(/未推送|待推送|未提交/g, ''); // bare 否定词删除
+  if (cut === seg) return null;
+  const patched = cut
+    .replace(/[，,；;、]\s*(?=[）)])/g, '') // 闭括号前悬空标点：「（dev，）」→「（dev）」
+    .replace(/[（(]\s*[）)]/g, '')         // 删词后空括号整体去掉
+    .replace(/\s+(?=[（(])/g, '')          // 全角括号前多余空格
+    .replace(/\s{2,}/g, ' ');
+  const out = (s.slice(0, start) + patched + s.slice(start + 80)).replace(/\s*[，,；;、]+\s*$/, '');
+  if (out === s) return null;
+  if (noteContradiction({ note: out })) return null; // 仍有矛盾（如窗口外还有残留）→ 不动，留人判
+  const b = commitBadge({ note: out, status: 'done' });
+  if (!b || b[0] !== 'pushed') return null; // 主表述（已推送）必须幸存；纯「待推送」无主表述的行归 #77 滞后回填原位替换
+  return out;
+}
+
+// #85 稽核矛盾半自动修：#83 词间矛盾警示的自动收口——仅当本轮稽核实测 hash 已推送（exists+pushed，
+// 唯一事实兜底方向）且 note 窗口含互斥态词时删陈旧词落盘；与 #77 滞后回填互补（后者只管「已提交」徽标行，
+// 窗口已有「已推送」即早退），独立重试键避免互相挤占 60s 节奏。用户编辑中跳过；PATCH src=audit-contradict
+async function auditContradictFix(pid, results, hmap) {
+  if (!hmap || !results) return false;
+  const ae = document.activeElement;
+  if (ae && ae.closest && ae.closest('#items-body')) return false;
+  let fixedAny = false;
+  for (const [h, v] of Object.entries(results)) {
+    if (!v || v.usable === false || !v.exists || !v.pushed) continue;
+    for (const it of (hmap.get(h) || [])) {
+      const fk = pid + '#' + it.id + ':contra';
+      if (auditFixAt[fk] && Date.now() - auditFixAt[fk] < AUDIT_FIX_RETRY_MS) continue;
+      if (!noteContradiction(it)) continue;
+      const note = contradictFixNote(it.note, h);
+      if (note == null || note === it.note) continue;
+      auditFixAt[fk] = Date.now();
+      const pj = S.projects.find(x => x.id === pid);
+      await commit(`/api/items/${encodeURIComponent(pid)}/${encodeURIComponent(it.id)}`, 'PATCH',
+        { note, src: 'audit-contradict', srcHash: h },
+        `稽核矛盾清理：#${it.id} 事实已推送，删窗口内陈旧态词（${h}）`, pj ? pj.mtime : null);
+      it.note = note;
+      fixedAny = true;
+    }
+  }
+  return fixedAny;
+}
+
 // 稽核结论：null=一致（或不可稽核/未返回）；'lag'=事实已推送而留痕未写已推送；
 // 'claim'=留痕称已推送而事实未推送；'invalid'=留痕 hash 在仓库中查无此对象（抄错或失实，#74）；
 // 'cross'=hash 属于其他项目仓库的提交（留痕真实、只是 commit 落在其他仓，#76，提示而非警示）

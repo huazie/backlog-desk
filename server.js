@@ -596,7 +596,9 @@ function describeChange(change) {
   if (action === 'hard-delete') return `${label(item)} **彻底删除**`;
   if (action === 'soft-delete') return `${label(item)} 标记为**已移除**（${item.priority}）`;
   if (action === 'edit' && change.tag === 'audit-lag')
-    return `稽核滞后回填：${label(item)} 说明按 git 事实补写「已推送」（${change.tagHash || 'hash'} 已在远端，#77）`;
+    return `稽核滞后回填：${label(item)} 说明按 git 事实补写「已推送」（${change.tagHash || 'hash'} 已在远端）`;
+  if (action === 'edit' && change.tag === 'audit-contradict')
+    return `稽核矛盾清理：${label(item)} 说明删窗口内陈旧态词（${change.tagHash || 'hash'} 事实已推送）`;
   const parts = [];
   for (const k of ['priority', 'status', 'title', 'note']) {
     if (!before || before[k] === item[k]) continue;
