@@ -173,6 +173,12 @@ function renderProjects() {
 // 提交状态图标：解析 note 中既有提交留痕文本（零清单格式变更，存量行自动生效）。
 // 优先级 已推送 > 已提交 > 未提交；done 条目三态兜底（前两个未命中即未提交），非 done 不显示
 // git 生命周期 SVG（currentColor 随三态配色）：实心圆+上箭头=已推送、环形节点=已提交、虚线空圈=未提交
+// #86 留痕表述字典：CLAIM=推送完成表述（含「已 push」变体）；NEG=未完成表述——bare 三词 + 口语推送变体
+// （还没/尚未/没有/没 推送）+ push 短语（未/待/还没/尚未/没有 push）。检测（#77 lag、#83 矛盾）与自动修
+// （#77 原位替换、#85 删词）共用同一字典，扩词只改这里；NEG_RE 带 g 供 replace/exec，test 用 NEG_TEST
+const CLAIM_RE = /已推送|已在远端|已\s*push/i;
+const NEG_TEST = /未推送|待推送|未提交|(?:还没?|尚未|没有|没)\s*推送|(?:还没?|尚未|没有|没|未|待)\s*push/i;
+const NEG_RE = /未推送|待推送|未提交|(?:还没?|尚未|没有|没)\s*推送|(?:还没?|尚未|没有|没|未|待)\s*push/gi;
 const GIT_ICONS = {
   pushed: '<circle cx="8" cy="10" r="4.5" fill="currentColor"/><path d="M8 6.2V1.8M5.8 4 8 1.8 10.2 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
   committed: '<circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="1.8" fill="currentColor"/>',
@@ -191,7 +197,7 @@ function commitBadge(it) {
   // 「已推送」仅在 hash 之后的近邻窗口内认定，远处出现该字样不影响判定
   const after = n.slice(m.index + m[0].length, m.index + m[0].length + 80);
   // 第 4 元为留痕 hash，供展示层稽核（note 表述 vs git 事实，见 S.audit / runAudit）收集比对
-  if (/已推送|已在远端/.test(after)) return ['pushed', '已推送', 'note 记载代码已推送远端', m[1]];
+  if (CLAIM_RE.test(after)) return ['pushed', '已推送', 'note 记载代码已推送远端', m[1]];
   return ['committed', '已提交', 'note 记载代码已 commit（本地）', m[1]];
 }
 
@@ -205,7 +211,7 @@ function noteContradiction(it) {
   const m = s.match(/\bcommit\s+([0-9a-f]{7,40})\b/i);
   if (!m) return null;
   const w = s.slice(m.index + m[0].length, m.index + m[0].length + 80);
-  const push = /已推送|已在远端/.test(w), npush = /未推送|待推送/.test(w);
+  const push = CLAIM_RE.test(w), npush = NEG_TEST.test(w);
   if (push && npush) return '已推送与未推送/待推送并存';
   if (push && /未提交/.test(w)) return '已推送与未提交并存';
   if (/已提交/.test(w) && /未提交/.test(w)) return '已提交与未提交并存';
@@ -344,16 +350,18 @@ function lagFixNote(note, h) {
   if (!m) return null;
   const start = m.index + m[0].length;
   const after = s.slice(start, start + 80);
-  if (/已推送|已在远端/.test(after)) return null;
-  // 「未提交/未推送/待推送」否定表述失实（#79/#80，#85 补待推送）：事实已推送时原位替换为「已推送」，走补写会产出
-  // 「未提交 已推送」矛盾文案；优先于「已提交」——否定词是主动失实，已提交仅滞后但为真，替换否定词后句子仍自洽；
+  if (CLAIM_RE.test(after)) return null;
+  // 「未提交/未推送/待推送」及口语变体（还没/尚未/没有推送、未/待/还没 push）否定表述失实（#79/#80/#86）：
+  // 事实已推送时原位替换为「已推送」，走补写会产出「未提交 已推送」矛盾文案；优先于「已提交」——
+  // 否定词是主动失实，已提交仅滞后但为真，替换否定词后句子仍自洽（如「均未 push」→「均已推送」）；
   // 多个否定词并存取更靠近 hash 的一个（最近表述才是操作者留的）
-  let ni = -1, nw = 0;
-  for (const w of ['未提交', '未推送', '待推送']) {
-    const idx = after.indexOf(w);
-    if (idx >= 0 && (ni < 0 || idx < ni)) { ni = idx; nw = w.length; }
+  let best = null, mm;
+  NEG_RE.lastIndex = 0;
+  while ((mm = NEG_RE.exec(after)) !== null) {
+    if (!best || mm.index < best.index) best = mm;
+    if (mm.index === NEG_RE.lastIndex) NEG_RE.lastIndex++;
   }
-  if (ni >= 0) return s.slice(0, start + ni) + '已推送' + s.slice(start + ni + nw);
+  if (best) return s.slice(0, start + best.index) + '已推送' + s.slice(start + best.index + best[0].length);
   const ci = after.indexOf('已提交');
   if (ci >= 0) { const i = start + ci; return s.slice(0, i) + '已推送' + s.slice(i + 3); }
   return s.slice(0, start) + ' 已推送' + s.slice(start);
@@ -397,14 +405,16 @@ function contradictFixNote(note, h) {
   const start = m.index + m[0].length;
   const seg = s.slice(start, start + 80);
   const cut = seg
-    .replace(/未\s*push|待\s*push/gi, '已推送') // push 短语原位换「已推送」保同缀
-    .replace(/未推送|待推送|未提交/g, ''); // bare 否定词删除
+    .replace(/(?:还没?|尚未|没有|没|未|待)\s*push/gi, '已推送') // push 短语原位换「已推送」保同缀：「均未 push」→「均已推送」
+    .replace(/未推送|待推送|未提交|(?:还没?|尚未|没有|没)\s*推送/gi, ''); // bare 否定词与口语推送变体删除
   if (cut === seg) return null;
   const patched = cut
     .replace(/[，,；;、]\s*(?=[）)])/g, '') // 闭括号前悬空标点：「（dev，）」→「（dev）」
+    .replace(/（\s*(?:已推送|已在远端)\s*）|\(\s*(?:已推送|已在远端)\s*\)/g, '') // push 短语换出后只剩主张的括号整体去掉
     .replace(/[（(]\s*[）)]/g, '')         // 删词后空括号整体去掉
     .replace(/\s+(?=[（(])/g, '')          // 全角括号前多余空格
-    .replace(/\s{2,}/g, ' ');
+    .replace(/\s{2,}/g, ' ')
+    .replace(/(已在远端|已推送)(\s*[，,、；;]?\s*(?:已在远端|已推送))+/g, '$1'); // 相邻重复主张合一
   const out = (s.slice(0, start) + patched + s.slice(start + 80)).replace(/\s*[，,；;、]+\s*$/, '');
   if (out === s) return null;
   if (noteContradiction({ note: out })) return null; // 仍有矛盾（如窗口外还有残留）→ 不动，留人判
