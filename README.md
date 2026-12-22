@@ -44,6 +44,8 @@ bdesk skill                        # 按 agent（默认 workbuddy）安装协作
 | `bdesk --version` | 显示版本号（等价 `-v`） |
 
 > 新增 agent 支持：适配器由配置驱动（单一权威源）——在「Agent 配置」抽屉或 `config` 的 `agents` 里新增适配器并声明 `skillDir`（技能根目录名，如 `.claude`），即可 `bdesk skill --agent <名字>`（模板路径与记忆说明由 `skillDir` / `memoryHint` / `memoryDir` 占位符自动注入，通用正文零改动；某 agent 需要定制正文时，新建 `skill/<agent>/SKILL.md` 整份覆盖）。用户态配置的同名适配器逐字段覆盖内置定义。
+>
+> **启动自动同步**：历史用户的 `config.json` 是安装 / `bdesk init` 时的内置快照——升级后内置新增的适配器不会自动出现。服务启动时按内置 `default.json` **只增不改**补齐缺失的适配器（已有条目可能是你改过的，一律不动；内置已移除的也不删除），控制台会打印补齐名单。
 
 ### 内置适配器
 

@@ -44,6 +44,8 @@ bdesk skill                        # install the collaboration convention skill 
 | `bdesk --version` | Show version (equivalent to `-v`) |
 
 > Adding support for a new agent: adapters are config-driven (single source of truth) — add an adapter with a `skillDir` field (skills root dir name, e.g. `.claude`) via the "Agent Config" drawer or the `agents` section of `config`, and `bdesk skill --agent <name>` works right away (template paths and memory notes are injected automatically via `skillDir` / `memoryHint` / `memoryDir` placeholders with the generic body untouched; create `skill/<agent>/SKILL.md` to override the whole body for a specific agent). Same-name adapters in the user-level config override the built-in ones field by field.
+>
+> **Auto-sync on startup**: a historical user's `config.json` is a snapshot of the built-ins taken at install / `bdesk init` time — adapters added by newer releases won't appear automatically. On startup the server merges any missing built-in adapters from `default.json` in an **add-only** manner (existing entries may be user-customized and are never touched; built-ins removed upstream are not deleted either). The console prints what was added.
 
 ### Built-in adapters
 

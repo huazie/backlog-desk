@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const net = require('net');
 
 const PORT = Number(process.env.PORT) || 8787;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -368,6 +369,53 @@ async function mtimeOf(id) {
       JSON.stringify(stD?.dispatch));
   } finally {
     await req('/api/config', 'PUT', { config: cfg }); // 还原配置，不影响后续与清理
+  }
+
+  // TC-036/037 启动自动同步内置新增 Agent（#94）：历史用户的 config.json 是安装时的内置快照，
+  // 新版本新增适配器后老配置没有。起独立实例（独立数据目录 + 老快照配置）验证启动补齐。
+  {
+    const { spawn } = require('child_process');
+    const freePort = () => new Promise(res => {
+      const s = net.createServer();
+      s.once('error', () => res(0));
+      s.once('listening', () => { const p = s.address().port; s.close(() => res(p)); });
+      s.listen(0, '127.0.0.1');
+    });
+    const bootSyncSrv = async (home, port) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'cli.js'), 'start', '--data-dir', home, '--port', String(port)], { stdio: 'ignore' });
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        if (child.exitCode !== null) throw new Error('同步验证服务提前退出');
+        try { if ((await fetch(`http://127.0.0.1:${port}/api/state`)).ok) return child; } catch (_) { /* 未就绪 */ }
+        await new Promise(res => setTimeout(res, 100));
+      }
+      child.kill();
+      throw new Error('同步验证服务 8s 内未就绪');
+    };
+    const base = JSON.parse(fs.readFileSync(path.join(ROOT, 'config', 'default.json'), 'utf8'));
+    const syncHome = fs.mkdtempSync(path.join(os.tmpdir(), 'bdesk-agentsync-'));
+    const syncCfgFile = path.join(syncHome, 'config.json');
+    // 老用户快照：只带 workbuddy 且改过 label（验证只增不改），projects 为空
+    fs.writeFileSync(syncCfgFile,
+      JSON.stringify({ agents: { workbuddy: { ...base.agents.workbuddy, label: '我的WB' } }, projects: [] }, null, 2) + '\n');
+    let child = null;
+    try {
+      const port1 = await freePort();
+      child = await bootSyncSrv(syncHome, port1);
+      const merged = JSON.parse(fs.readFileSync(syncCfgFile, 'utf8'));
+      check('TC-036 启动自动补齐内置新增 Agent（只增不改）',
+        Object.keys(base.agents).every(k => !!merged.agents[k]) &&
+        merged.agents.workbuddy.label === '我的WB' && merged.projects.length === 0,
+        '补齐后 agents=' + Object.keys(merged.agents).join(','));
+      const afterFirst = fs.readFileSync(syncCfgFile, 'utf8');
+      child.kill();
+      const port2 = await freePort();
+      child = await bootSyncSrv(syncHome, port2);
+      check('TC-037 二次启动同步幂等（配置逐字节不变）', fs.readFileSync(syncCfgFile, 'utf8') === afterFirst);
+    } finally {
+      if (child) child.kill();
+      fs.rmSync(syncHome, { recursive: true, force: true });
+    }
   }
 
   const failed = results.filter(x => !x.ok).length;

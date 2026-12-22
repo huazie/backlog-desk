@@ -129,6 +129,25 @@ function saveConfig(cfg) {
   fs.writeFileSync(ctx.configFile, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
 }
 
+// 历史用户的 config.json 是安装 / bdesk init 时的内置配置快照：新版本在 default.json 新增内置
+// Agent 后，老配置里不会有。启动时按内置配置补齐缺失的适配器——只增不改：已有条目可能是用户
+// 改过的（label / dispatchCommand / memoryHint 等），一律保持原样；内置已移除的 Agent 也不删除。
+function syncAgentsFromDefault(cfg) {
+  if (!fs.existsSync(ctx.configFile)) return null; // 未落盘的配置直接读内置 default.json，无需补齐
+  let def;
+  try {
+    def = JSON.parse(fs.readFileSync(DEFAULT_CONFIG, 'utf8'));
+  } catch {
+    return null; // 内置配置缺席 / 损坏时跳过同步，不阻塞启动
+  }
+  cfg.agents = cfg.agents || {};
+  const added = Object.keys(def.agents || {}).filter(k => !cfg.agents[k]);
+  if (!added.length) return null;
+  for (const k of added) cfg.agents[k] = def.agents[k];
+  saveConfig(cfg);
+  return added;
+}
+
 function validateConfig(cfg) {
   if (!cfg || typeof cfg !== 'object') throw new Error('配置格式不正确');
   if (!cfg.agents || typeof cfg.agents !== 'object' || !Object.keys(cfg.agents).length) {
@@ -1308,6 +1327,9 @@ server.requestTimeout = 0;
 function start(opts = {}) {
   resolvePaths(opts);
   const cfg = loadConfig();
+  // 新版本新增内置 Agent 时自动补齐老用户配置（只增不改），避免历史安装停留在旧适配器清单
+  const addedAgents = syncAgentsFromDefault(cfg);
+  if (addedAgents) console.log(`已按内置配置补齐新增 Agent 适配器：${addedAgents.join('、')}（已有配置未改动）`);
   setupWatchers(cfg);
   // 服务重启时派发进程已不存在：把滞留「派发中」的卡复位为失败待重试，避免永久卡死
   for (const e of readEvents()) {
