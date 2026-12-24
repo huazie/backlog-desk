@@ -474,6 +474,12 @@
     if (seg[1] === 'commit-detail' && seg[2] && method === 'GET') {
       const u = new URLSearchParams(url.split('?')[1] || '');
       const hash = String(u.get('hash') || ''), n = String(u.get('n') || '');
+      // 快照模式：构建期预抓取的真实 commit 详情优先（file:// 离线也能看真实 diff）；
+      // 按 pid::hash 命中即返回（siblings 切换的全 hash 也已索引），查无降级演示 diff。
+      if (SNAP && window.__SNAPSHOT_DETAILS__) {
+        const real = window.__SNAPSHOT_DETAILS__[seg[2] + '::' + hash.toLowerCase()];
+        if (real) return real;
+      }
       return mockCommitDetail(seg[2], hash, n);
     }
 

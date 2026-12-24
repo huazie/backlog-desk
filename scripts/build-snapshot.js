@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { ROOT, prepare, finalize } = require('./static-build.js');
+const { fetchOne, hashesOf, expandHome } = require('./detail-fetch.js');
 
 const OUT = path.join(ROOT, 'build-snapshot');
 const cfgPath = process.env.BACKLOG_HOME
@@ -29,6 +30,7 @@ const demoRoot = path.join(OUT, 'demo');
 fs.mkdirSync(demoRoot, { recursive: true });
 
 const snapshotProjects = [];
+const snapshotDetailSources = []; // { pid, backlogText, projectRoot } 构建期抓真实 commit 详情用
 let totalBytes = 0;
 for (const p of cfg.projects || []) {
   const agent = cfg.agents[p.agent];
@@ -65,9 +67,16 @@ for (const p of cfg.projects || []) {
     projBytes += kb;
     if (isDaily) dailyFiles.push(name);
   }
-  if (!wanted.has(agent.backlogFile) || !fs.existsSync(path.join(destDir, agent.backlogFile))) {
+  const backlogPath = path.join(destDir, agent.backlogFile);
+  if (!wanted.has(agent.backlogFile) || !fs.existsSync(backlogPath)) {
     console.error(`警告：${p.id} 缺少 ${agent.backlogFile}，快照中该项目清单将为空`);
   }
+  // 构建期抓真实 commit 详情：清单文本（已复制到产物，与展示同源）+ 真实代码根
+  snapshotDetailSources.push({
+    pid: p.id,
+    backlogText: fs.existsSync(backlogPath) ? fs.readFileSync(backlogPath, 'utf8') : '',
+    projectRoot: expandHome(p.projectRoot)
+  });
   totalBytes += projBytes;
   dailyFiles.sort().reverse();
   snapshotProjects.push({
@@ -88,6 +97,32 @@ fs.writeFileSync(path.join(demoRoot, 'config.json'), JSON.stringify({
   projects: snapshotProjects
 }, null, 2), 'utf8');
 
-finalize(OUT, 'window.__DEMO__=true;window.__DEMO_SNAPSHOT__=true');
+// 构建期预抓取真实 commit 详情（快照离线展示真实 diff）：按 pid::hash 建索引，
+// siblings 的关联 hash 也一并抓取，供前端切换「关联提交」时查真实内容。
+const snapshotDetails = {};
+let detailCount = 0, detailMiss = 0;
+for (const src of snapshotDetailSources) {
+  const items = hashesOf(src.backlogText);
+  const seen = new Set();
+  for (const it of items) {
+    if (seen.has(it.hash)) continue;
+    seen.add(it.hash);
+    const d = fetchOne(it.hash, it.id, src.projectRoot, cfg);
+    if (!d) { detailMiss++; continue; }
+    snapshotDetails[src.pid + '::' + it.hash] = d;
+    detailCount++;
+    // 关联提交 hash（可能是 40 位全 hash）也抓一份，前端切换时用全 hash 请求
+    for (const s of (d.siblings || [])) {
+      const sh = String(s.hash || '').toLowerCase();
+      if (!sh || seen.has(sh)) continue;
+      seen.add(sh);
+      const sd = fetchOne(sh, it.id, src.projectRoot, cfg);
+      if (sd) { snapshotDetails[src.pid + '::' + sh] = sd; detailCount++; }
+    }
+  }
+}
+console.log(`真实 commit 详情预抓取：${detailCount} 条命中，${detailMiss} 条查无（降级演示 diff）。`);
+
+finalize(OUT, 'window.__DEMO__=true;window.__DEMO_SNAPSHOT__=true', snapshotDetails);
 console.log(`快照共 ${snapshotProjects.length} 个项目、${(totalBytes / 1024).toFixed(1)}KB，构建于 ${new Date().toLocaleString('zh-CN', { hour12: false })}。`);
 console.log('双击 build-snapshot/index.html 直接打开；产物含真实项目内容，部署公开渠道前请先评估隐私。');

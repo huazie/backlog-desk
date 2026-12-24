@@ -19,7 +19,7 @@ function prepare(out) {
   fs.cpSync(PUB, out, { recursive: true }); // public/ 全量拷贝，新增静态文件自动随包
 }
 
-function finalize(out, inject) {
+function finalize(out, inject, details) {
   const demoRoot = path.join(out, 'demo');
   const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
     e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
@@ -30,6 +30,11 @@ function finalize(out, inject) {
   const EMBED = '<script>window.__DEMO_DATA__='
     + JSON.stringify({ generatedAt: new Date().toISOString(), files: filesMap }).replace(/</g, '\\u003c')
     + ';</script>\n';
+  // 快照模式专用：构建期预抓取的真实 commit 详情（pid::hash → detail），file:// 离线展示真实 diff
+  // 单独注入而非并进 __DEMO_DATA__，避免每次快照重算 dataVersion 指纹时把它当演示数据
+  const DETAILS = details
+    ? '<script>window.__SNAPSHOT_DETAILS__=' + JSON.stringify(details).replace(/</g, '\\u003c') + ';</script>\n'
+    : '';
   const INJECT = '<script>' + (inject || 'window.__DEMO__=true') + ';</script>\n';
   const htmlPath = path.join(out, 'index.html');
   const html = fs.readFileSync(htmlPath, 'utf8');
@@ -39,7 +44,7 @@ function finalize(out, inject) {
   }
   // replacer 必须是函数：字符串替换会把注入内容里的 $`/$&/$' 当替换模式展开
   // （真实记忆日志含这类序列，曾把锚点前整段 HTML 插进 JSON 破坏内嵌脚本）
-  fs.writeFileSync(htmlPath, html.replace(ANCHOR, () => INJECT + EMBED + ANCHOR), 'utf8');
+  fs.writeFileSync(htmlPath, html.replace(ANCHOR, () => INJECT + EMBED + DETAILS + ANCHOR), 'utf8');
   const kb = f => (fs.statSync(path.join(out, f)).size / 1024).toFixed(1);
   const files = fs.readdirSync(out);
   console.log(`构建完成 → ${path.relative(ROOT, out)}/（${files.map(n => `${n} ${kb(n)}KB`).join('，')}）`);
