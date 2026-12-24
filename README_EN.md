@@ -158,7 +158,7 @@ Audit is disabled automatically in demo mode and file:// static builds.
 
 ## Cross-Platform
 
-Supports Windows / Linux / macOS with Node ≥ 18; CI runs the same 179 regression checks on 3 systems × 4 Node versions (18 / 20 / 22 / 24).
+Supports Windows / Linux / macOS with Node ≥ 18; CI runs the same 198 regression checks on 3 systems × 4 Node versions (18 / 20 / 22 / 24).
 
 - Paths consistently use `path.join` / `path.resolve`; `~/` expansion detects the separator per platform, and absolute paths in configs are validated in both POSIX and Windows forms.
 - When writing memory files back, the **original file's CRLF / LF style is preserved** — a Windows CRLF backlog is never converted into mixed line endings; content outside the block is preserved byte for byte.
@@ -181,7 +181,7 @@ Verification (recommended: one command, no server needed in advance):
 npm test
 ```
 
-`npm test` creates two sanitized fixture projects in the system temp directory, starts an isolated service, runs the four regression suites in order (38 + 40 + 37 + 64 checks, the last one being the audit regression), then shuts the service down and deletes the temp directory — no real project memories are read or written.
+`npm test` creates two sanitized fixture projects in the system temp directory, starts an isolated service, runs the four regression suites in order (40 + 40 + 37 + 81 checks, the last one being the audit regression), then shuts the service down and deletes the temp directory — no real project memories are read or written.
 
 Local verification against real projects (requires `npm start` first; temporarily modifies the project list registered in `config/workbench.json` and restores it from a snapshot afterwards):
 

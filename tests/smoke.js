@@ -100,9 +100,10 @@ async function mtimeOf(id) {
   const st0 = (await req('/api/state')).data;
   originalConfig = st0.config;
   resolveDataDir(st0.dataDir || path.join(os.homedir(), '.backlog-desk')); // 锚定服务端运行态目录（旧版服务未暴露 dataDir 时按默认目录兜底）
-  const agentDir = originalConfig.agents.workbuddy.memoryDir;
-  hexoMem = path.join(originalConfig.projects.find(p => p.id === 'hexo-theme-diversity').memoryRoot, agentDir);
-  fleaMem = path.join(originalConfig.projects.find(p => p.id === 'flea-framework').memoryRoot, agentDir);
+  // 夹具记忆目录按各项目自己的 agent 适配器解析（agentOf 同语义：memoryDir 可为空串=memoryRoot 即记忆根）
+  const memDirOf = (cfg, p) => path.join(p.memoryRoot, cfg.agents[p.agent].memoryDir || '');
+  hexoMem = memDirOf(originalConfig, originalConfig.projects.find(p => p.id === 'hexo-theme-diversity'));
+  fleaMem = memDirOf(originalConfig, originalConfig.projects.find(p => p.id === 'flea-framework'));
   originalHistory = HISTORY && fs.existsSync(HISTORY) ? fs.readFileSync(HISTORY, 'utf8') : null;
   historyCaptured = true;
   const quiet = JSON.parse(JSON.stringify(originalConfig));
@@ -132,7 +133,7 @@ async function mtimeOf(id) {
     r.status === 200 && baselineHexo > 0 && baselineFlea > 0,
     `hexo ${baselineHexo} 条 / flea ${baselineFlea} 条（动态基线）`);
   check('TC-002 代码根与记忆根分离生效',
-    hexo.backlogPath.replace(/\\/g, '/').includes('.workbuddy') && !hexo.backlogPath.replace(/\\/g, '/').includes('themes/diversity'),
+    hexo.backlogPath.startsWith(hexoMem) && !hexo.backlogPath.replace(/\\/g, '/').includes('themes/diversity'),
     hexo.backlogPath);
   check('TC-003 两项目路径健康检查通过',
     Object.values(hexo.health).every(Boolean) && Object.values(flea.health).every(Boolean));
@@ -191,32 +192,35 @@ async function mtimeOf(id) {
     watch.every(f => sha(f) === snap[f]));
 
   const cfg = (await req('/api/state')).data.config;
+  // 夹具项目（projects[0]=hexo）实际启用的适配器：下方夹具耦合用例随之变动，不再硬编码 workbuddy
+  const fixAgent = cfg.projects[0].agent || 'workbuddy';
   const badCfg = JSON.parse(JSON.stringify(cfg));
   // 跨平台绝对路径：POSIX / win32 下 isAbsolute 均为 true，避免 CI 在 Ubuntu 上误判
-  badCfg.agents.workbuddy.memoryDir = path.resolve(process.cwd(), '..', 'outside');
+  badCfg.agents[fixAgent].memoryDir = path.resolve(process.cwd(), '..', 'outside');
   r = await req('/api/config', 'PUT', { config: badCfg });
   check('TC-017 Agent 绝对路径越界被拒绝',
     r.status === 400 && /相对路径/.test(r.data.error || ''), r.data.error);
   check('TC-018 非法配置未落盘',
-    (await req('/api/state')).data.config.agents.workbuddy.memoryDir === '.workbuddy/memory');
+    (await req('/api/state')).data.config.agents[fixAgent].memoryDir === cfg.agents[fixAgent].memoryDir);
   const winCfg = JSON.parse(JSON.stringify(cfg));
-  winCfg.agents.workbuddy.memoryDir = 'C:/Windows/Memory';
+  winCfg.agents[fixAgent].memoryDir = 'C:/Windows/Memory';
   r = await req('/api/config', 'PUT', { config: winCfg });
   check('TC-019 Windows 盘符绝对路径在任意平台均被拒绝',
     r.status === 400 && /相对路径/.test(r.data.error || ''), r.data.error);
 
   const noCmd = JSON.parse(JSON.stringify(cfg));
+  noCmd.agents[fixAgent].dispatchCommand = ''; // 显式清空，保证「未配置派发命令」前置成立（不依赖真实配置）
   noCmd.projects[0].autoDispatch = true;
   r = await req('/api/config', 'PUT', { config: noCmd });
   check('TC-020 autoDispatch 开启但适配器未配置 dispatchCommand 被拒绝',
     r.status === 400 && /autoDispatch/.test(r.data.error || ''), r.data.error);
   const badCmd = JSON.parse(JSON.stringify(cfg));
-  badCmd.agents.workbuddy.dispatchCommand = 'codebuddy -p {{PROJECT_ROOT}}';
+  badCmd.agents[fixAgent].dispatchCommand = 'codebuddy -p {{PROJECT_ROOT}}';
   r = await req('/api/config', 'PUT', { config: badCmd });
   check('TC-021 dispatchCommand 缺少 {{PROMPT_FILE}} 占位符被拒绝',
     r.status === 400 && /PROMPT_FILE/.test(r.data.error || ''), r.data.error);
   const okCmd = JSON.parse(JSON.stringify(cfg));
-  okCmd.agents.workbuddy.dispatchCommand = 'codebuddy --prompt-file {{PROMPT_FILE}} --cd {{PROJECT_ROOT}}';
+  okCmd.agents[fixAgent].dispatchCommand = 'codebuddy --prompt-file {{PROMPT_FILE}} --cd {{PROJECT_ROOT}}';
   okCmd.projects[0].autoDispatch = true;
   r = await req('/api/config', 'PUT', { config: okCmd });
   check('TC-022 合法派发命令与项目级 autoDispatch 保存成功并归一化为布尔',
@@ -313,7 +317,7 @@ async function mtimeOf(id) {
   }
   async function runDispatchCase(name, cmd, timeoutMs, pred, checkFn) {
     const dcfg = JSON.parse(JSON.stringify(cfg));
-    dcfg.agents.workbuddy.dispatchCommand = cmd;
+    dcfg.agents[fixAgent].dispatchCommand = cmd;
     dcfg.dispatchTimeout = timeoutMs;
     dcfg.autoTask = true; dcfg.autoWatch = false; dcfg.syncToMemory = false;
     dcfg.projects[0].autoDispatch = true;
@@ -342,7 +346,7 @@ async function mtimeOf(id) {
 
     // 单飞排队：长任务占住项目派发通道时，第二张卡进入队列顺序执行
     const qcfg = JSON.parse(JSON.stringify(cfg));
-    qcfg.agents.workbuddy.dispatchCommand = 'node -e "setTimeout(function(){process.exit(0)}, 3000)" {{PROMPT_FILE}}';
+    qcfg.agents[fixAgent].dispatchCommand = 'node -e "setTimeout(function(){process.exit(0)}, 3000)" {{PROMPT_FILE}}';
     qcfg.autoTask = true; qcfg.autoWatch = false; qcfg.syncToMemory = false;
     qcfg.projects[0].autoDispatch = true;
     await req('/api/config', 'PUT', { config: qcfg });
