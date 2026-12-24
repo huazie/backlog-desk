@@ -1101,6 +1101,48 @@ async function crossRepoProbe(missing, currentRoot, cfg) {
   return cross;
 }
 
+// #90 改造详情：只读 git show（经 worker 隔离），供前端「改造详情」抽屉展示真实 diff。
+// hash 白名单校验在路由层；patch 200KB 截断（行边界对齐），二进制文件由 numstat 的 -/- 标记、
+// patch 内 "Binary files ... differ" 行前端按元信息着色；查无时复用 #76 跨仓范围找一圈（cross 标注）
+const DETAIL_PATCH_LIMIT = 200 * 1024;
+async function commitShow(repoRoot, hash) {
+  // core.quotePath=false：中文等非 ASCII 路径保持原样输出，numstat 文件名与 diff --git 头才能对上（前端按文件切片依赖）
+  const r = await gitRun(repoRoot, ['-c', 'core.quotePath=false', 'show', '--format=%H%x1f%an%x1f%ci%x1f%s', '--numstat', hash]);
+  if (!r.ok) return { code: r.code, usable: false };
+  const lines = r.stdout.split('\n');
+  const head = (lines[0] || '').split('\x1f');
+  if (head.length < 4 || !/^[0-9a-f]{40}$/.test(head[0])) return { code: 1, usable: false };
+  const files = [];
+  for (const l of lines.slice(1)) {
+    const m = l.match(/^(\d+|-)\t(\d+|-)\t(.+)$/);
+    if (m) files.push({ add: m[1], del: m[2], path: m[3] });
+  }
+  const p = await gitRun(repoRoot, ['-c', 'core.quotePath=false', 'show', '--format=', '--patch', '--unified=2', hash]);
+  let patch = p.ok ? p.stdout : '';
+  let truncated = false;
+  if (patch.length > DETAIL_PATCH_LIMIT) {
+    patch = patch.slice(0, DETAIL_PATCH_LIMIT);
+    const nl = patch.lastIndexOf('\n');
+    if (nl > 0) patch = patch.slice(0, nl + 1);
+    truncated = true;
+  }
+  return { usable: true, meta: { hash: head[0], author: head[1], date: head[2], subject: head[3] }, files, patch, truncated };
+}
+async function commitSiblings(repoRoot, n, anchorHash) {
+  // 本次改造关联提交：commit message 带 （#N）/（#N）两种历史括号格式（与 refs 映射同口径），新在前，30 条封顶。
+  // level 分级：标题匹配或主锚 = primary（主要改造）；仅正文提及 = secondary（次要引用）
+  if (!n) return [];
+  const g = await gitRun(repoRoot, ['log', '--format=%H%x1f%s%x1f%ci%x1f%B%x1e', '-30', '--extended-regexp', '--grep', `[（(]#${n}[）)]`]);
+  if (!g.ok) return [];
+  const anchor = String(anchorHash || '').toLowerCase();
+  const subjRe = new RegExp(`[（(]#${n}[）)]`);
+  return g.stdout.split('\x1e').map(b => b.trim()).filter(Boolean).map(b => {
+    const [hash, subject, date] = b.split('\x1f');
+    return { hash, subject, date };
+  }).filter(s => /^[0-9a-f]{40}$/.test(s.hash))
+    .map(s => ({ ...s, level: s.hash.startsWith(anchor) || subjRe.test(s.subject) ? 'primary' : 'secondary' }));
+}
+
 /* ---------- HTTP ---------- */
 
 const server = http.createServer(async (req, res) => {
@@ -1212,6 +1254,34 @@ const server = http.createServer(async (req, res) => {
         } catch (_) {}
       }
       return json(res, 200, { ok: true, results, refs });
+    }
+
+    if (seg[1] === 'commit-detail' && seg[2] && req.method === 'GET') {
+      // #90 改造详情：只读 git show（exists/pushed 判定同源的 worker 通道），无写操作
+      const p = projectOf(cfg, seg[2]);
+      const hash = String(u.searchParams.get('hash') || '').trim();
+      if (!/^[0-9a-f]{7,40}$/i.test(hash)) return json(res, 400, { ok: false, error: 'hash 格式非法' });
+      // 分级基准 = 行主锚（anchor 缺省回落为 hash）：chip 切换查看次要提交时，primary/secondary 归属不随当前查看对象漂移
+      const anchor = String(u.searchParams.get('anchor') || hash).trim().toLowerCase();
+      if (!/^[0-9a-f]{7,40}$/.test(anchor)) return json(res, 400, { ok: false, error: 'anchor 格式非法' });
+      const n = parseInt(u.searchParams.get('n'), 10) || 0;
+      const root = path.resolve(expandHome(p.projectRoot));
+      let r = await commitShow(root, hash);
+      let cross = null, repo = root;
+      if (!r.usable && r.code === 128) {
+        // 本项目查无 → 复用 #76 跨仓范围（其他项目代码根 / 父仓链 / 同级仓）找一圈
+        for (const [rr, label] of crossRepoScope(root, cfg)) {
+          const c = await commitShow(rr, hash);
+          if (c.usable) { r = c; cross = label; repo = rr; break; }
+        }
+      }
+      if (!r.usable) {
+        return json(res, 200, { ok: false, error: r.code === 128
+          ? `commit ${hash} 在本项目与其他关联仓库中均不存在（或代码根不是 git 仓库）`
+          : '代码根不可用，无法读取 commit' });
+      }
+      const siblings = await commitSiblings(repo, n, anchor);
+      return json(res, 200, { ok: true, ...r, cross, siblings });
     }
 
     if (seg[1] === 'memory' && seg[2] && req.method === 'GET') {

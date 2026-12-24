@@ -89,6 +89,15 @@
         <div id="task-list"></div>
         <div class="task-tip">手动派发：复制指令到 Agent 会话执行；工作台不会自动唤起 Agent、不会自动改代码或提交。执行完按约定只改清单里的 status / updated，看板会自动感知。</div>
       </section>
+
+      <!-- #90 改造详情视图：点击提交态徽标时替换清单主区，返回按钮恢复清单 -->
+      <section id="detail-view" class="detail-view" hidden>
+        <div class="detail-head">
+          <button id="detail-back" class="btn ghost" type="button">← 返回清单</button>
+          <span id="detail-title" class="detail-title"></span>
+        </div>
+        <div id="detail-body"></div>
+      </section>
     </main>
 
     <aside class="memory">

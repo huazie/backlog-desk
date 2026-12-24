@@ -656,3 +656,71 @@ select.cell-sel {
   .c-note { min-width: 140px; }
   .c-date { width: 84px; }
 }
+
+/* #90 改造详情抽屉：徽标可点击 + commit 头 / 关联提交 / 文件统计 / 着色 diff（全 var() 亮暗通用） */
+.badge-btn {
+  background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
+  display: inline-flex; line-height: 0; border-radius: 4px;
+}
+.badge-btn:hover .git-ico, .badge-btn:focus-visible .git-ico { transform: scale(1.2); }
+.badge-btn:focus-visible { outline: 1px solid var(--accent); }
+.cd-loading, .cd-error { padding: 28px 0; text-align: center; color: var(--text-3); font-size: 13px; }
+.cd-error { color: var(--danger); }
+.cd-cross {
+  background: var(--accent-soft); color: var(--accent);
+  border-radius: 6px; padding: 8px 12px; font-size: 12.5px; margin-bottom: 12px;
+}
+.cd-commit { margin-bottom: 4px; }
+.cd-subject { font-size: 15px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.cd-where { font-size: 12px; color: var(--text-3); margin-top: 4px; }
+.cd-sec { font-size: 12.5px; font-weight: 600; color: var(--text-3); margin: 16px 0 8px; }
+.cd-siblings { display: flex; flex-direction: column; gap: 4px; }
+.cd-sib-group { font-size: 11px; font-weight: 600; color: var(--accent); margin: 16px 0 4px; }
+.cd-sib-group.sub { color: var(--text-3); }
+.cd-sib {
+  display: flex; align-items: baseline; gap: 8px; text-align: left;
+  background: var(--surface-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px;
+  font-size: 12px; cursor: pointer;
+}
+.cd-sib:hover { background: var(--surface-3); }
+.cd-sib.cur { border-color: var(--accent); background: var(--accent-soft); }
+.cd-sib-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cd-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.cd-file {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+  padding: 4px 8px; font-size: 12px; max-width: 100%;
+}
+.cd-file .mono:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cd-fa { color: var(--ok); font-weight: 600; }
+.cd-fd { color: var(--danger); font-weight: 600; }
+.cd-empty { color: var(--text-3); font-size: 12.5px; }
+.cd-trunc {
+  background: var(--warn-soft); color: var(--warn);
+  border-radius: 6px; padding: 8px 12px; font-size: 12.5px; margin-bottom: 8px;
+}
+.cd-diff {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+  padding: 10px 12px; font-size: 12px; line-height: 1.55;
+  overflow: auto; max-height: 55vh; white-space: pre; tab-size: 4;
+}
+.cd-diff span { display: block; min-height: 1.2em; }
+.cd-diff .dl-add { color: var(--ok); background: var(--ok-soft); }
+.cd-diff .dl-del { color: var(--danger); background: var(--danger-soft); }
+.cd-diff .dl-hunk { color: var(--accent); }
+.cd-diff .dl-meta { color: var(--text-3); }
+
+/* #90 改造详情视图：主区替换清单展示，返回按钮恢复 */
+.detail-view { min-height: 40vh; }
+.detail-head {
+  display: flex; align-items: center; gap: 12px;
+  margin: 4px 0 16px; position: sticky; top: 0;
+  background: var(--bg); padding: 8px 0; z-index: 5;
+}
+.detail-title { font-size: 15px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* #90 多文件分片：变更文件 chip 为按钮，选中高亮，点 chip 过滤 diff */
+.cd-file { cursor: pointer; font-family: inherit; }
+.cd-file:hover { background: var(--surface-3); }
+.cd-file.cur { border-color: var(--accent); background: var(--accent-soft); }

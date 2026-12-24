@@ -219,6 +219,9 @@ function cleanupDir(dir) {
     const hashC = git(['rev-parse', 'HEAD'], REPO);
     git(['commit', '--allow-empty', '-m', '本地引用样例（#9）'], REPO);
     const hashD = git(['rev-parse', 'HEAD'], REPO);
+    // #90 关联提交分级：仅正文提及（#77）的提交 → secondary（用独立编号避免污染 #73 的 refs 映射断言）
+    git(['commit', '--allow-empty', '-m', '正文引用样例', '-m', '随（#77）的补充说明，标题不声明归属'], REPO);
+    const hashE = git(['rev-parse', 'HEAD'], REPO);
     // 跨仓目标仓（独立父目录，不会被同级仓扫描抢先）
     git(['-c', 'init.defaultBranch=main', 'init', OTHER]);
     git(['config', 'user.email', 'audit-test@example.com'], OTHER);
@@ -279,6 +282,45 @@ function cleanupDir(dir) {
 
     r = await v('pbw-audit-test', [], true);
     eq('verify：force 后 #N 引用映射含远端引用（#73）', r.refs && r.refs['5'] === hashC && r.refs['9'] === hashD, true);
+
+    // ---- #90 改造详情：/api/commit-detail（只读 git show，复用上方三仓） ----
+    console.log('\n--- B 篇：/api/commit-detail（改造详情抽屉数据源） ---');
+    const d = async (pid, h, n) => (await req('GET', `/api/commit-detail/${pid}?hash=${encodeURIComponent(h)}&n=${n || ''}`)).data;
+
+    r = await d('pbw-audit-test', hashA);
+    eq('detail：meta 主题与 40 位全 hash', r.ok && r.meta.subject === '基线提交' && /^[0-9a-f]{40}$/.test(r.meta.hash), true);
+    eq('detail：文件统计与 patch 内容', (r.files || []).some(f => f.path === 'a.txt') && /diff --git/.test(r.patch || ''), true);
+    eq('detail：非跨仓提交 cross 为空', r.cross === null && (r.siblings || []).length === 0, true);
+
+    r = await d('pbw-audit-test', hashA, 5);
+    eq('detail：siblings 含（#5）引用提交', (r.siblings || []).some(s => s.hash === hashC) && (r.siblings || [])[0].hash === hashC, true);
+    eq('detail：siblings 分级——标题匹配为主要', (r.siblings || []).find(s => s.hash === hashC).level === 'primary', true);
+    r = await d('pbw-audit-test', hashA, 77);
+    eq('detail：siblings 分级——仅正文提及为次要', (r.siblings || []).some(s => s.hash === hashE && s.level === 'secondary'), true);
+    r = await d('pbw-audit-test', hashA, 9);
+    eq('detail：siblings 含（#9）引用提交', (r.siblings || []).some(s => s.hash === hashD), true);
+    eq('detail：无引用编号时 siblings 为空', (await d('pbw-audit-test', hashA, 42)).siblings.length === 0, true);
+
+    r = await d('pbw-audit-test', 'ffffffffffffffffffffffffffffffffffffffff');
+    eq('detail：查无此 commit 返回 ok:false', r.ok === false && /不存在/.test(r.error || ''), true);
+    r = await d('pbw-audit-nogit', 'ffffffffffffffffffffffffffffffffffffffff');
+    eq('detail：非 git 目录查无返回错误说明（跨仓探测同口径）', r.ok === false, true);
+    r = await d('pbw-audit-test', hashX.slice(0, 8));
+    eq('detail：跨仓 hash 自动到关联仓找齐并标注 cross', r.ok && r.cross === 'pbw-audit-other' && r.meta.subject === '其他仓提交', true);
+    r = await d('pbw-audit-test', 'ZZZ!!');
+    eq('detail：非法 hash 400 拒绝', r.ok === false, true);
+
+    // 多文件 + 中文路径：quotePath=false 下 numstat 路径与 patch diff --git 头一致（前端按文件切片依赖）
+    fs.writeFileSync(path.join(REPO, '中文说明.md'), '文档\n');
+    fs.appendFileSync(path.join(REPO, 'a.txt'), 'A2\n');
+    git(['add', '.'], REPO);
+    git(['commit', '-m', '多文件提交'], REPO);
+    const hashMulti = git(['rev-parse', 'HEAD'], REPO);
+    r = await d('pbw-audit-test', hashMulti);
+    eq('detail：多文件提交 files 数为 2', (r.files || []).length === 2, true);
+    eq('detail：中文路径 numstat 原样输出（quotePath=false）', (r.files || []).some(f => f.path === '中文说明.md'), true);
+    const patchHeaders = String(r.patch || '').match(/^diff --git a\/(.*) b\/(.*)$/gm) || [];
+    eq('detail：patch 含两个 diff 分节且中文路径未转义', patchHeaders.length === 2 && /b\/中文说明\.md$/.test(patchHeaders.join('\n')), true);
 
     console.log(`\n结果：${checks.filter(c => c[1]).length}/${checks.length} 通过`);
     if (checks.some(c => !c[1])) process.exitCode = 1;

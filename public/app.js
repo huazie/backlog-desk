@@ -471,6 +471,13 @@ function renderBoard() {
     return;
   }
   boardDirty = false;
+  // 详情视图占据主区时：同项目 SSE 刷新静默更新数据不踢回；项目切换/删除则恢复清单
+  if (detailPid != null) {
+    const dp = activeProject();
+    if (dp && dp.id === detailPid) return;
+    detailPid = null;
+    showDetailView(false);
+  }
   const p = activeProject();
   if (!p) {
     $('#board-title').textContent = '暂无项目';
@@ -536,8 +543,13 @@ function renderBoard() {
     const badgeTip = audit === 'cross'
       ? `${badge[1]}：${badge[2]}；稽核提示：${badge[3]} 是其他仓库（${crossPid || '其他项目'}）的提交，非本项目代码根，留痕真实`
       : audit ? `${badge[1]}：${badge[2]}；${AUDIT_TIPS[audit]}` : `${badge[1]}：${badge[2]}`;
+    // #90 改造详情：有锚 hash 时徽标可点击（demo 模式无 git 事实源，无入口）
+    const icoSvg = `<svg class="git-ico b-${badge[0]}${audit === 'cross' ? ' b-audit-cross' : audit ? ' b-audit-warn' : ''}" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><title>${esc(badgeTip)}</title>${GIT_ICONS[badge[0]]}</svg>`;
     const badgeHtml = badge
-      ? `<svg class="git-ico b-${badge[0]}${audit === 'cross' ? ' b-audit-cross' : audit ? ' b-audit-warn' : ''}" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><title>${esc(badgeTip)}</title>${GIT_ICONS[badge[0]]}</svg>` : '';
+      ? (badge[3]
+        ? `<button type="button" class="badge-btn" data-act="detail" data-hash="${esc(badge[3])}" data-n="${esc(it.id)}" title="${esc(badgeTip)}（点击查看改造详情）">${icoSvg}</button>`
+        : icoSvg)
+      : '';
     // #N 引用滞后稽核（#73；#75 放开无锚门禁）：todo/doing 行远端 commit message 已有（#N）引用本条即警示；
     // 有锚行换「疑回退误改」文案（done 手改回待办/进行中的状态回退），lag 图标与既有徽标并排不互斥；
     // done 行引用属正常（状态与事实一致）不警示。
@@ -676,7 +688,8 @@ function buildDoneGroups(rows, f) {
 function renderTrackBar() {
   const bar = $('#track-bar');
   const p = activeProject();
-  if (!p) { bar.hidden = true; return; }
+  // 详情视图占据主区时保持隐藏（renderBoard 已有同款守卫；否则 SSE 刷新会把 bar 重新显示到详情头之上）
+  if (detailPid != null || !p) { bar.hidden = true; return; }
   bar.hidden = false;
   const t = p.track || {};
   let cls = '', text = '', action = '';
@@ -705,7 +718,8 @@ const DISPATCH_STATE_LABEL = { queued: '排队中', dispatching: '派发中', fa
 function renderTasks() {
   const panel = $('#task-panel');
   const tasks = activeTasks();
-  if (!tasks.length) { panel.hidden = true; return; }
+  // 详情视图占据主区时保持隐藏（SSE 刷新不得把任务面板顶到详情上方）；关闭详情后由 renderTasks 复位
+  if (detailPid != null || !tasks.length) { panel.hidden = true; return; }
   panel.hidden = false;
   $('#task-count').textContent = tasks.length + ' 张';
   const supported = !!activeProject()?.dispatch?.supported;
@@ -802,6 +816,117 @@ function renderMemory() {
 
 function openDrawer() { $('#drawer').hidden = false; }
 function closeDrawer() { $('#drawer-actions').innerHTML = ''; $('#drawer').hidden = true; }
+
+// #90 改造详情抽屉：有锚 hash 的提交态徽标点击 → 服务端只读 git show（经 worker）。
+// 展示三层：commit 头（subject/hash/作者/日期/跨仓标注）→ 关联提交列表（主锚 + （#N）引用全部，可切换）
+// → 变更文件统计 + 着色 unified diff（200KB 截断提示）。未提交行无 hash 无入口；demo 模式无 git 事实源同样无入口
+const DIFF_LIMIT_TIP = 'diff 过大，仅展示前 200KB（完整内容请用 git show 查看）';
+function diffLineClass(l) {
+  if (/^(diff --git|index |--- |\+\+\+ |old mode|new mode|new file|deleted file|rename |similarity |Binary files)\b/.test(l)) return 'dl-meta';
+  if (l.startsWith('@@')) return 'dl-hunk';
+  if (l.startsWith('+')) return 'dl-add';
+  if (l.startsWith('-')) return 'dl-del';
+  return '';
+}
+// #90 改造详情：主区视图替换（不弹抽屉）。detailPid 非空即详情占据主区；
+// SSE 刷新同项目时保持详情不踢回，项目切换/删除则自动恢复清单
+let detailPid = null;
+let detailCtx = null; // 详情数据上下文 { pid, n, data, sel }：sel 为当前选中的变更文件路径（空串=全部）
+const DETAIL_HIDE_SEL = ['#board-title', '.board-head', '#track-bar', '#add-form', '.table-wrap', '#task-panel', '#table-sticky-head'];
+function showDetailView(on) {
+  for (const sel of DETAIL_HIDE_SEL) {
+    const el = document.querySelector(sel);
+    if (el) el.hidden = on;
+  }
+  $('#detail-view').hidden = !on;
+}
+function closeCommitDetail() {
+  detailPid = null;
+  detailCtx = null;
+  showDetailView(false);
+  renderBoard(); // 恢复 track-bar 等由 renderBoard 管理的显隐
+  renderTasks(); // #90：showDetailView(false) 无条件显示 #task-panel，按真实任务数复位，避免空面板残留
+}
+async function openCommitDetail(hash, n, anchor) {
+  // anchor = 行主锚（首次从行徽标打开时即 hash）：chip 切换时透传，保证服务端分级基准不随查看对象漂移
+  const pid = decodeURIComponent(activeUrl().split('/').pop() || '');
+  const proj = activeProject();
+  if (window.__mockApi) return; // demo / file:// 模式无 git 事实源，详情无入口
+  detailPid = pid;
+  showDetailView(true);
+  $('#detail-title').textContent = `${proj ? proj.name + ' · ' : ''}改造详情 #${n}`;
+  $('#detail-body').innerHTML = '<div class="cd-loading">加载 commit 详情…</div>';
+  const dv = $('#detail-view');
+  dv.scrollTop = 0;
+  if (dv.scrollIntoView) try { dv.scrollIntoView({ block: 'start' }); } catch (_) { /* 旧内核无 smooth 选项 */ }
+  let r;
+  try {
+    r = await api(`/api/commit-detail/${encodeURIComponent(pid)}?hash=${encodeURIComponent(hash)}&n=${encodeURIComponent(n)}${anchor ? `&anchor=${encodeURIComponent(anchor)}` : ''}`);
+  } catch (err) {
+    $('#detail-body').innerHTML = `<div class="cd-error">加载失败：${esc(String((err && err.message) || err))}</div>`;
+    return;
+  }
+  if (detailPid !== pid) return; // 等待期间已返回清单或切换项目，丢弃过期响应
+  if (!r || !r.ok) {
+    $('#detail-body').innerHTML = `<div class="cd-error">${esc((r && r.error) || 'commit 详情不可得')}</div>`;
+    return;
+  }
+  detailCtx = { pid, n, data: r, sel: '', anchor: anchor || hash };
+  renderDetailBody();
+}
+
+// #90 多文件分片：按 diff --git 头把整份 patch 切成 路径→分节 文本，点文件 chip 只渲染对应分节
+function splitPatchSections(patch) {
+  const out = {};
+  let curPath = null, buf = [];
+  for (const l of String(patch || '').split('\n')) {
+    const m = l.match(/^diff --git a\/(.*) b\/(.*)$/);
+    if (m) {
+      if (curPath !== null) out[curPath] = buf.join('\n');
+      curPath = m[2]; buf = [l];
+    } else if (curPath !== null) buf.push(l);
+  }
+  if (curPath !== null) out[curPath] = buf.join('\n');
+  return out;
+}
+function renderDetailBody() {
+  const r = detailCtx.data;
+  const n = detailCtx.n;
+  const m = r.meta || {};
+  const sibs = r.siblings || [];
+  const files = r.files || [];
+  const cur = h => String(h).toLowerCase() === String(m.hash || '').toLowerCase();
+  const sections = splitPatchSections(r.patch);
+  // 关联提交 chip（主/次两组共用）；主锚高亮由 cur 判定
+  const sibChip = s => `
+      <button type="button" class="cd-sib mono${cur(s.hash) ? ' cur' : ''}" data-hash="${esc(s.hash)}" data-n="${esc(n)}" title="${esc(s.subject)}">
+        <span>${esc(String(s.hash).slice(0, 10))}</span><span class="cd-sib-sub">${esc(s.subject)}</span>
+      </button>`;
+  // 选中文件：chip 与 numstat 路径同键（quotePath=false 保证中文原样）；重命名等差异键命不中时提示替代
+  const selText = detailCtx.sel
+    ? (sections[detailCtx.sel] !== undefined
+      ? sections[detailCtx.sel]
+      : `<div class="cd-empty">该文件无文本 diff（二进制或重命名路径），点「全部」回完整 diff</div>`)
+    : r.patch;
+  $('#detail-body').innerHTML = `
+    ${r.cross ? `<div class="cd-cross">跨仓：该 commit 属于其他仓库「${esc(String(r.cross))}」，留痕真实、内容如下</div>` : ''}
+    <div class="cd-commit">
+      <div class="cd-subject">${esc(m.subject || '')}</div>
+      <div class="cd-where mono">${esc(String(m.hash || '').slice(0, 10))} · ${esc(m.author || '')} · ${esc(m.date || '')}${sibs.length && cur(detailCtx.anchor) ? ' · 主锚' : ''}</div>
+    </div>
+    ${sibs.length > 1 ? `<div class="cd-sib-group">主要改造</div>
+    <div class="cd-siblings">${sibs.filter(s => (s.level || 'primary') === 'primary').map(sibChip).join('')}</div>${sibs.some(s => s.level === 'secondary') ? `
+    <div class="cd-sib-group sub">次要引用 · 仅正文提及</div>
+    <div class="cd-siblings">${sibs.filter(s => s.level === 'secondary').map(sibChip).join('')}</div>` : ''}` : ''}
+    <div class="cd-sec">变更文件（${files.length}）${files.length > 1 ? ' · 点击文件查看对应变更' : ''}</div>
+    <div class="cd-files">${files.length > 1 ? `<button type="button" class="cd-file mono${!detailCtx.sel ? ' cur' : ''}" data-cdfile="" title="显示全部文件变更">全部</button>` : ''}${files.map(f => `<button type="button" class="cd-file mono${detailCtx.sel === f.path ? ' cur' : ''}" data-cdfile="${esc(f.path)}" title="点击查看该文件变更（再点「全部」还原）"><span class="mono">${esc(f.path)}</span><span class="cd-fa">+${esc(f.add)}</span><span class="cd-fd">-${esc(f.del)}</span></button>`).join('') || '<span class="cd-empty">无文件变更（空提交）</span>'}</div>
+    <div class="cd-sec">Diff${detailCtx.sel ? ` · ${esc(detailCtx.sel)}` : ' · 全部文件'}</div>
+    ${r.truncated ? `<div class="cd-trunc">${DIFF_LIMIT_TIP}</div>` : ''}
+    <pre class="cd-diff mono">${String(selText || '').split('\n').map(l => {
+      const c = diffLineClass(l);
+      return `<span${c ? ` class="${c}"` : ''}>${esc(l) || ' '}</span>`;
+    }).join('')}</pre>`;
+}
 
 async function saveConfig(next, msg, keepOpen) {
   try {
@@ -1073,6 +1198,21 @@ $('#items-body').addEventListener('input', e => {
   if (f === 'title' || f === 'note') e.target.title = e.target.value;
 });
 
+// #90 改造详情：提交态徽标（可点击按钮）打开详情视图；行内其余点击不受影响
+$('#items-body').addEventListener('click', e => {
+  const btn = e.target.closest('[data-act="detail"]');
+  if (btn) openCommitDetail(btn.dataset.hash, btn.dataset.n);
+});
+
+// #90 详情视图（主区替换）：返回清单 + 关联提交切换 + 变更文件分片
+$('#detail-view').addEventListener('click', e => {
+  if (e.target.closest('#detail-back')) return closeCommitDetail();
+  const cf = e.target.closest('[data-cdfile]');
+  if (cf && detailCtx) { detailCtx.sel = cf.dataset.cdfile || ''; return renderDetailBody(); }
+  const sib = e.target.closest('.cd-sib');
+  if (sib && detailCtx) openCommitDetail(sib.dataset.hash, sib.dataset.n, detailCtx.anchor);
+});
+
 $('#items-body').addEventListener('focusout', e => {
   if (!boardDirty) return;
   if (e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('#items-body')) return;
@@ -1081,7 +1221,7 @@ $('#items-body').addEventListener('focusout', e => {
 
 $('#items-body').addEventListener('click', e => {
   const b = e.target.closest('button[data-act]');
-  if (!b) return;
+  if (!b || b.dataset.act === 'detail') return; // detail 归 #90 详情抽屉（上方独立委托），此处只管 remove/hard
   const id = b.closest('tr').dataset.id;
   const url = `${activeUrl()}/${encodeURIComponent(id)}`;
   if (b.dataset.act === 'remove') {
@@ -1307,6 +1447,9 @@ $('#btn-theme').addEventListener('click', () => {
 });
 $('#drawer').addEventListener('click', async e => {
   if (e.target.closest('[data-close]')) return closeDrawer();
+  // #90 关联提交切换：点列表里的其他 commit 重拉详情
+  const sib = e.target.closest('.cd-sib');
+  if (sib && detailCtx) return openCommitDetail(sib.dataset.hash, sib.dataset.n, detailCtx.anchor);
   // 卡片头部的「保存」：只提交该卡片的修改，抽屉保持打开
   const sv = e.target.closest('[data-save-agent]');
   if (sv) {
