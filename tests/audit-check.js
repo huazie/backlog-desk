@@ -322,6 +322,22 @@ function cleanupDir(dir) {
     const patchHeaders = String(r.patch || '').match(/^diff --git a\/(.*) b\/(.*)$/gm) || [];
     eq('detail：patch 含两个 diff 分节且中文路径未转义', patchHeaders.length === 2 && /b\/中文说明\.md$/.test(patchHeaders.join('\n')), true);
 
+    // 项目级「查看改造详情」开关：关闭后接口拒绝（防绕过 UI 直调），开启恢复
+    const closedCfg = {
+      ...JSON.parse(JSON.stringify(originalConfig)),
+      projects: [
+        { id: 'pbw-audit-test', name: '稽核测试', projectRoot: REPO, memoryRoot: path.join(TMP, 'mem1'), agent: 'workbuddy', detailEnabled: false },
+        { id: 'pbw-audit-other', name: '跨仓目标', projectRoot: OTHER, memoryRoot: path.join(TMP, 'mem2'), agent: 'workbuddy' },
+        { id: 'pbw-audit-nogit', name: '非 git', projectRoot: NOGIT, memoryRoot: path.join(TMP, 'mem3'), agent: 'workbuddy' }
+      ]
+    };
+    await req('PUT', '/api/config', { config: closedCfg });
+    r = await d('pbw-audit-test', hashA);
+    eq('detail：项目关闭开关后接口拒绝', r.ok === false && /关闭/.test(r.error || ''), true);
+    await putConfig(); // 恢复（开关默认开）
+    r = await d('pbw-audit-test', hashA);
+    eq('detail：开关恢复后详情可得', r.ok === true, true);
+
     console.log(`\n结果：${checks.filter(c => c[1]).length}/${checks.length} 通过`);
     if (checks.some(c => !c[1])) process.exitCode = 1;
   } catch (e) {

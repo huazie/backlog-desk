@@ -144,7 +144,8 @@
       };
       projectCfgs.push({
         id: p.id, name: p.name,
-        projectRoot: projRel, memoryRoot: memRootRel, agent: p.agent
+        projectRoot: projRel, memoryRoot: memRootRel, agent: p.agent,
+        detailEnabled: p.detailEnabled !== false, // 「查看改造详情」开关透传（快照/演示共用）
       });
     }
     return {
@@ -275,6 +276,7 @@
       id: p.id, name: p.name,
       projectRoot: p.projectRoot, memoryRoot: p.memoryRoot,
       agent: p.agent, agentLabel: store.config.agents[p.agent]?.label || p.agent,
+      detailEnabled: p.detailEnabled !== false, // 「查看改造详情」开关透传给前端徽标渲染
       backlogPath: backlogPath(id),
       health: { projectRoot: true, memoryRoot: true, memoryDir: true, backlogFile: true },
       mtime: d.mtime,
@@ -472,6 +474,9 @@
 
     // #90 改造详情：与 server.js GET /api/commit-detail/:pid 同契约，返回动态生成的演示 diff
     if (seg[1] === 'commit-detail' && seg[2] && method === 'GET') {
+      // 项目关闭「查看改造详情」：不返回任何内容（快照分享场景防暴露）
+      const pc = projectCfg(seg[2]);
+      if (pc && pc.detailEnabled === false) return { ok: false, error: '该项目已关闭「查看改造详情」' };
       const u = new URLSearchParams(url.split('?')[1] || '');
       const hash = String(u.get('hash') || ''), n = String(u.get('n') || '');
       // 快照模式：构建期预抓取的真实 commit 详情优先（file:// 离线也能看真实 diff）；

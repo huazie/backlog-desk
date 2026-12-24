@@ -235,6 +235,9 @@ const auditFixAt = {}; // pid#itemId → 上次回填尝试时间戳
 // 连带停 #77 滞后自动回填（它属于稽核链路，会写清单文件）
 const AUDIT_INTERVAL_DEF = 60;
 function auditEnabledFor(p) { return p && p.autoAudit !== undefined ? p.autoAudit !== false : S.config?.autoAudit !== false; }
+// 「查看改造详情」项目级开关：默认开（配置经服务端 validateConfig 归一化为布尔）；
+// 关闭后徽标降级为纯图标、点击入口消失，快照构建也不内嵌该项目真实 diff（分享防暴露）
+function detailEnabledFor(p) { return !p || p.detailEnabled !== false; }
 function auditIntervalSec() { const v = Number(S.config?.auditIntervalSec); return Number.isFinite(v) && v >= 30 ? Math.min(600, Math.round(v)) : AUDIT_INTERVAL_DEF; }
 let auditLoopTimer = null;
 function setupAuditLoop() {
@@ -543,10 +546,10 @@ function renderBoard() {
     const badgeTip = audit === 'cross'
       ? `${badge[1]}：${badge[2]}；稽核提示：${badge[3]} 是其他仓库（${crossPid || '其他项目'}）的提交，非本项目代码根，留痕真实`
       : audit ? `${badge[1]}：${badge[2]}；${AUDIT_TIPS[audit]}` : `${badge[1]}：${badge[2]}`;
-    // #90 改造详情：有锚 hash 时徽标可点击（demo / 快照由 demo.js mockApi 提供，file:// 离线同支持）
+    // #90 改造详情：有锚 hash 且项目未关闭「查看改造详情」时徽标可点击（demo / 快照由 demo.js mockApi 提供，file:// 离线同支持）
     const icoSvg = `<svg class="git-ico b-${badge[0]}${audit === 'cross' ? ' b-audit-cross' : audit ? ' b-audit-warn' : ''}" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><title>${esc(badgeTip)}</title>${GIT_ICONS[badge[0]]}</svg>`;
     const badgeHtml = badge
-      ? (badge[3]
+      ? (badge[3] && detailEnabledFor(p)
         ? `<button type="button" class="badge-btn" data-act="detail" data-hash="${esc(badge[3])}" data-n="${esc(it.id)}" title="${esc(badgeTip)}（点击查看改造详情）">${icoSvg}</button>`
         : icoSvg)
       : '';
@@ -851,6 +854,7 @@ async function openCommitDetail(hash, n, anchor) {
   // anchor = 行主锚（首次从行徽标打开时即 hash）：chip 切换时透传，保证服务端分级基准不随查看对象漂移
   const pid = decodeURIComponent(activeUrl().split('/').pop() || '');
   const proj = activeProject();
+  if (!detailEnabledFor(proj)) return; // 项目已关闭「查看改造详情」
   detailPid = pid;
   showDetailView(true);
   $('#detail-title').textContent = `${proj ? proj.name + ' · ' : ''}改造详情 #${n}`;
@@ -1020,6 +1024,10 @@ function projectCard(p, isNew) {
       <label>Agent 适配器<select data-f="agent">${agents}</select></label>
       ${dispatchRow(cmd)}
       ${autoDispatchRow(d, supported)}
+      <label class="ck" data-detail-row>
+        <input type="checkbox" data-f="detailEnabled" ${d.detailEnabled === false ? '' : 'checked'}>
+        <span><b>查看改造详情</b><small>开启后有 commit 留痕的徽标可点击查看真实 diff；关闭后徽标不可点，且快照构建不含该项目真实 diff（分享快照给他人又不想暴露改造内容时关闭）。</small></span>
+      </label>
     </div>
   </div>`;
 }
@@ -1483,7 +1491,8 @@ $('#drawer').addEventListener('click', async e => {
       projectRoot: get('projectRoot'),
       memoryRoot: get('memoryRoot'),
       agent: card.querySelector('[data-f="agent"]')?.value || '',
-      autoDispatch: card.querySelector('[data-f="autoDispatch"]')?.checked === true
+      autoDispatch: card.querySelector('[data-f="autoDispatch"]')?.checked === true,
+      detailEnabled: card.querySelector('[data-f="detailEnabled"]')?.checked !== false
     };
     if (!/^[a-zA-Z0-9_-]+$/.test(obj.id)) { toast('项目 ID 为空或格式不符（仅限字母数字-_）', 'err'); return; }
     if (!obj.name || !obj.projectRoot || !obj.memoryRoot) { toast('显示名称与两个路径均为必填', 'err'); return; }

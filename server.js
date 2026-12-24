@@ -189,6 +189,9 @@ function validateConfig(cfg) {
     if (p.autoDispatch && !String(cfg.agents[p.agent].dispatchCommand || '').trim()) {
       throw new Error(`项目 ${p.id} 开启了 autoDispatch，但 Agent ${p.agent} 未配置 dispatchCommand`);
     }
+    // detailEnabled 默认 true：关闭后该项目不提供「改造详情」入口，且快照构建不抓取/不内嵌真实 diff
+    // （分享快照给他人又不想暴露改造内容时关闭）；显式 false 才关，其余一律视为开
+    p.detailEnabled = p.detailEnabled !== false;
   }
   return cfg;
 }
@@ -832,6 +835,7 @@ function projectState(cfg, p) {
     memoryRoot: memRootAbs,
     agent: p.agent,
     agentLabel: agentOf(cfg, p).label || p.agent,
+    detailEnabled: p.detailEnabled !== false, // 「查看改造详情」开关透传给前端徽标渲染
     backlogPath: file,
     health: {
       projectRoot: fs.existsSync(projRootAbs),
@@ -1259,6 +1263,8 @@ const server = http.createServer(async (req, res) => {
     if (seg[1] === 'commit-detail' && seg[2] && req.method === 'GET') {
       // #90 改造详情：只读 git show（exists/pushed 判定同源的 worker 通道），无写操作
       const p = projectOf(cfg, seg[2]);
+      // 项目关闭「查看改造详情」：不提供真实 diff（防绕过 UI 直接调接口）
+      if (p.detailEnabled === false) return json(res, 200, { ok: false, error: '该项目已关闭「查看改造详情」' });
       const hash = String(u.searchParams.get('hash') || '').trim();
       if (!/^[0-9a-f]{7,40}$/i.test(hash)) return json(res, 400, { ok: false, error: 'hash 格式非法' });
       // 分级基准 = 行主锚（anchor 缺省回落为 hash）：chip 切换查看次要提交时，primary/secondary 归属不随当前查看对象漂移

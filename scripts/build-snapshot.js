@@ -75,14 +75,17 @@ for (const p of cfg.projects || []) {
   snapshotDetailSources.push({
     pid: p.id,
     backlogText: fs.existsSync(backlogPath) ? fs.readFileSync(backlogPath, 'utf8') : '',
-    projectRoot: expandHome(p.projectRoot)
+    projectRoot: expandHome(p.projectRoot),
+    detailEnabled: p.detailEnabled !== false
   });
   totalBytes += projBytes;
   dailyFiles.sort().reverse();
   snapshotProjects.push({
     id: p.id, name: p.name,
     projectRoot: '~/projects/' + p.id, // 脱敏：真实绝对路径不出快照
-    memoryRoot: memRootRel, agent: p.agent, dailyFiles
+    memoryRoot: memRootRel, agent: p.agent, dailyFiles,
+    // 「查看改造详情」开关透传：关闭后快照内嵌数据不含该项目真实 diff（分享场景防暴露）
+    detailEnabled: p.detailEnabled !== false
   });
   console.log(`${p.id}（${p.agent}）：${dailyFiles.length + [...wanted].filter(n => fs.existsSync(path.join(destDir, n))).length} 个文件，${(projBytes / 1024).toFixed(1)}KB`);
 }
@@ -102,6 +105,11 @@ fs.writeFileSync(path.join(demoRoot, 'config.json'), JSON.stringify({
 const snapshotDetails = {};
 let detailCount = 0, detailMiss = 0;
 for (const src of snapshotDetailSources) {
+  // 关闭「查看改造详情」的项目：不抓取、不内嵌任何真实 diff（分享快照防暴露）
+  if (!src.detailEnabled) {
+    console.log(`${src.pid}：已关闭「查看改造详情」，跳过真实 diff 抓取`);
+    continue;
+  }
   const items = hashesOf(src.backlogText);
   const seen = new Set();
   for (const it of items) {
