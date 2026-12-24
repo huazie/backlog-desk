@@ -543,7 +543,7 @@ function renderBoard() {
     const badgeTip = audit === 'cross'
       ? `${badge[1]}：${badge[2]}；稽核提示：${badge[3]} 是其他仓库（${crossPid || '其他项目'}）的提交，非本项目代码根，留痕真实`
       : audit ? `${badge[1]}：${badge[2]}；${AUDIT_TIPS[audit]}` : `${badge[1]}：${badge[2]}`;
-    // #90 改造详情：有锚 hash 时徽标可点击（demo 模式无 git 事实源，无入口）
+    // #90 改造详情：有锚 hash 时徽标可点击（demo / 快照由 demo.js mockApi 提供，file:// 离线同支持）
     const icoSvg = `<svg class="git-ico b-${badge[0]}${audit === 'cross' ? ' b-audit-cross' : audit ? ' b-audit-warn' : ''}" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><title>${esc(badgeTip)}</title>${GIT_ICONS[badge[0]]}</svg>`;
     const badgeHtml = badge
       ? (badge[3]
@@ -851,7 +851,6 @@ async function openCommitDetail(hash, n, anchor) {
   // anchor = 行主锚（首次从行徽标打开时即 hash）：chip 切换时透传，保证服务端分级基准不随查看对象漂移
   const pid = decodeURIComponent(activeUrl().split('/').pop() || '');
   const proj = activeProject();
-  if (window.__mockApi) return; // demo / file:// 模式无 git 事实源，详情无入口
   detailPid = pid;
   showDetailView(true);
   $('#detail-title').textContent = `${proj ? proj.name + ' · ' : ''}改造详情 #${n}`;

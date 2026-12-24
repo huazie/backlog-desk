@@ -290,6 +290,158 @@
     };
   }
 
+  // #90 改造详情 mock：demo / 快照模式无 git 事实源，按改造项动态生成一份演示 diff。
+  // 数据源取 store 里的条目本身（快照模式同构），两种模式共用；files.path 与 patch 的
+  // diff --git b/ 路径同键，供前端按文件分片；含中文路径一例以演示多文件分片场景。
+  // 变更文件按改造项 id + title 确定性选模板：同一项稳定、不同项差异化。
+  const MOCK_FILE_SETS = [
+    [ // 工具函数 + 中文说明文档（多文件分片演示）
+      { path: 'src/utils/normalize.js', add: 12, del: 3, body: [
+        ' export function normalize(x) {',
+        '-  return String(x);',
+        "+  if (x == null) return '';",
+        '+  const s = String(x);',
+        "+  return s.replace(/ +/g, ' ').trim();",
+        ' }'
+      ] },
+      { path: 'docs/改造说明.md', add: 8, del: 0, isNew: true, body: [
+        '+# {{TITLE}}', '+#', '+本次改动对应改造清单 #{{N}}。',
+        '+- 增加输入归一化', '+- 修复空白折叠问题'
+      ] }
+    ],
+    [ // 命令实现 + 单测
+      { path: 'src/commands/dryrun.js', add: 24, del: 6, body: [
+        ' export function dryRun(ctx) {',
+        '-  applyChanges(ctx);',
+        '+  const plan = buildPlan(ctx);',
+        '+  if (ctx.dryRun) return printPlan(plan);',
+        '+  applyChanges(ctx, plan);',
+        ' }'
+      ] },
+      { path: 'tests/commands/dryrun.test.js', add: 18, del: 0, isNew: true, body: [
+        "+import { dryRun } from '../../src/commands/dryrun.js';",
+        "+test('dry-run 不落盘', () => {",
+        '+  expect(dryRun({ dryRun: true })).toMatchObject({ applied: false });',
+        '+});'
+      ] }
+    ],
+    [ // 配置分层 + JSON
+      { path: 'src/config/merge.js', add: 31, del: 9, body: [
+        ' export function mergeConfig(...layers) {',
+        '-  return Object.assign({}, ...layers);',
+        '+  const out = {};',
+        '+  for (const layer of layers) deepMerge(out, layer);',
+        '+  return out;',
+        ' }'
+      ] },
+      { path: 'config/default.json', add: 7, del: 2, body: [
+        '-  "logLevel": "info",',
+        '+  "logLevel": "warn",',
+        '+  "configLayers": ["default", "user", "cli"]'
+      ] }
+    ],
+    [ // 样式主题（单文件）
+      { path: 'src/styles/theme.css', add: 45, del: 12, body: [
+        ' :root {',
+        '-  --bg: #fff;',
+        '+  --bg: var(--color-bg);',
+        '+  --fg: var(--color-fg);',
+        ' }',
+        '+[data-theme="dark"] {',
+        '+  --color-bg: #1e1e1e;',
+        '+  --color-fg: #d4d4d4;',
+        '+}'
+      ] }
+    ],
+    [ // 中文文档 + README（多文件分片）
+      { path: 'docs/改造说明.md', add: 16, del: 0, isNew: true, body: [
+        '+# {{TITLE}}', '+#', '+改造清单 #{{N}} 的实现说明。',
+        '+- 记录设计取舍', '+- 列出回归点'
+      ] },
+      { path: 'README.md', add: 9, del: 4, body: [
+        '-旧版说明', '+新版说明：{{TITLE}}', '+详见 docs/改造说明.md'
+      ] }
+    ],
+    [ // TypeScript 日志分级 + 声明
+      { path: 'src/core/logger.ts', add: 28, del: 5, body: [
+        ' export enum LogLevel {',
+        '-  Info,',
+        '+  Debug = 0, Info = 1, Warn = 2, Error = 3',
+        ' }',
+        '+export function setLevel(lv: LogLevel) { level = lv; }'
+      ] },
+      { path: 'types/logger.d.ts', add: 11, del: 0, isNew: true, body: [
+        '+export declare function setLevel(lv: number): void;'
+      ] }
+    ],
+    [ // 插件机制 + 注册表
+      { path: 'src/plugins/hooks.js', add: 36, del: 8, body: [
+        ' export class Hooks {',
+        '-  register(name, fn) { this.map[name] = fn; }',
+        '+  register(name, fn) { (this.map[name] ||= []).push(fn); }',
+        '+  async emit(name, ctx) { for (const fn of this.map[name] || []) await fn(ctx); }',
+        ' }'
+      ] },
+      { path: 'src/plugins/registry.js', add: 19, del: 2, body: [
+        '+const registry = new Map();',
+        '+export function use(name, plugin) { registry.set(name, plugin); }'
+      ] }
+    ],
+    [ // 平台兼容 + 脚本
+      { path: 'src/platform/ansi.js', add: 14, del: 7, body: [
+        '-export const supportsColor = process.stdout.isTTY;',
+        '+export const supportsColor = process.stdout.isTTY && !process.env.NO_COLOR;',
+        '+export function stripAnsi(s) { return s.replace(/\\u001b\\[[0-9;]*m/g, ""); }'
+      ] },
+      { path: 'scripts/check-env.js', add: 22, del: 1, isNew: true, body: [
+        '+if (process.platform === "win32") enableVirtualTerminal();'
+      ] }
+    ]
+  ];
+  function mockCommitDetail(pid, hash, n) {
+    const d = pd(pid);
+    if (!d) throw new Error('项目不存在：' + pid);
+    const h = String(hash || '').toLowerCase();
+    const item = d.items.find(i => String(i.id) === String(n))
+      || d.items.find(i => (i.note || '').toLowerCase().includes(h));
+    const title = item ? item.title : '演示改造项';
+    const updated = item ? item.updated : TODAY();
+    // 短 hash 补成 40 位以贴近真实展示（前端只 slice(0,10)）；seed 取原 hash 前缀
+    const full = h.length >= 40 ? h : (h + 'a1b2c3d4e5f60f1e2d3c4b5a6'.repeat(3)).slice(0, 40);
+    const sibHash = (full.slice(0, 7).split('').reverse().join('') + 'b2c3d4e5f6a7').slice(0, 40);
+    const sibHash2 = (full.slice(0, 6).split('').reverse().join('') + '1a2b3c4d5e6f7a8b9c0d').slice(0, 40);
+    // 确定性选模板：改造项 id（数字）+ title 字符码累加，同一项稳定、不同项差异化
+    const idNum = parseInt(String(n), 10);
+    let seed = Number.isFinite(idNum) ? idNum : 0;
+    for (const ch of title) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+    const fileSet = MOCK_FILE_SETS[seed % MOCK_FILE_SETS.length];
+    const blobA = full.slice(0, 7), blobB = full.slice(7, 14);
+    const files = fileSet.map(f => ({ add: String(f.add), del: String(f.del), path: f.path }));
+    const patch = fileSet.map((f, fi) => {
+      const p = f.path, newSHA = (blobA + fi).padEnd(7, '0'), oldSHA = (blobB + fi).padEnd(7, '0');
+      const head = ['diff --git a/' + p + ' b/' + p];
+      if (f.isNew) head.push('new file mode 100644', 'index 0000000..' + newSHA, '--- /dev/null', '+++ b/' + p);
+      else head.push('index ' + oldSHA + '..' + newSHA + ' 100644', '--- a/' + p, '+++ b/' + p);
+      const body = f.body.map(l => l.replace(/\{\{TITLE\}\}/g, title).replace(/\{\{N\}\}/g, String(n)));
+      const addN = body.filter(l => l.startsWith('+') && !l.startsWith('+++')).length || 1;
+      const delN = body.filter(l => l.startsWith('-') && !l.startsWith('---')).length;
+      head.push(f.isNew
+        ? '@@ -0,0 +1,' + addN + ' @@'
+        : '@@ -1,' + Math.max(1, delN) + ' +1,' + addN + ' @@');
+      return head.concat(body).join('\n');
+    }).join('\n');
+    return {
+      ok: true, usable: true,
+      meta: { hash: full, author: '演示开发者 <demo@example.com>', date: updated, subject: 'feat: ' + title + '（#' + n + '）' },
+      files, patch, truncated: false, cross: null,
+      siblings: [
+        { hash: full, subject: 'feat: ' + title + '（#' + n + '）', date: updated, level: 'primary' },
+        { hash: sibHash, subject: 'chore: 补充「' + title + '」回归用例（#' + n + '）', date: updated, level: 'primary' },
+        { hash: sibHash2, subject: 'docs: 更新 README 使用说明', date: updated, level: 'secondary' }
+      ]
+    };
+  }
+
   function touch(id) { pd(id).mtime = Date.now(); }
   const conflict = expected => {
     if (expected != null && Math.abs(pd(expected.projectId).mtime - Number(expected.value)) > 2) {
@@ -316,6 +468,13 @@
       const d = pd(seg[2]);
       if (!d) throw new Error('项目不存在：' + seg[2]);
       return { ok: true, project: seg[2], ...clone(d.memory) };
+    }
+
+    // #90 改造详情：与 server.js GET /api/commit-detail/:pid 同契约，返回动态生成的演示 diff
+    if (seg[1] === 'commit-detail' && seg[2] && method === 'GET') {
+      const u = new URLSearchParams(url.split('?')[1] || '');
+      const hash = String(u.get('hash') || ''), n = String(u.get('n') || '');
+      return mockCommitDetail(seg[2], hash, n);
     }
 
     if (seg[1] === 'config' && method === 'PUT') {
