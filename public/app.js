@@ -47,6 +47,13 @@ const PROJ_KEY = window.__mockApi ? 'pbw-project-demo' : 'pbw-project';
 // 筛选按项目独立（#48）：S.filters[projectId] 持有该项目筛选并落 localStorage（刷新恢复），
 // S.filter 指向当前项目的条目；key 随演示态独立，与 PROJ_KEY 同策略
 const FILTER_KEY = window.__mockApi ? 'pbw-filters-demo' : 'pbw-filters';
+// PC 端面板收起记忆（#96/#97）：左项目侧栏 / 右记忆速览，key 随演示态独立（同 PROJ_KEY 策略）
+const RAIL_KEY = window.__mockApi ? 'pbw-rail-demo' : 'pbw-rail';
+const MEM_KEY = window.__mockApi ? 'pbw-mem-demo' : 'pbw-mem';
+// 启动即恢复收起态：直接挂 .layout 类，≤760 手机版式由 CSS 媒体查询免疫，无需 JS 判断
+const layoutEl = document.querySelector('.layout');
+if (localStorage.getItem(RAIL_KEY) === '1') layoutEl.classList.add('rail-off');
+if (localStorage.getItem(MEM_KEY) === '1') layoutEl.classList.add('mem-off');
 const newFilter = () => ({ q: '', status: [], priority: [] });
 const readFilters = () => {
   try { return JSON.parse(localStorage.getItem(FILTER_KEY)) || {}; } catch { return {}; }
@@ -1451,6 +1458,16 @@ $('#btn-theme').addEventListener('click', () => {
   const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = next;
   localStorage.setItem('pbw-theme', next);
+});
+// #96/#97 面板收起/展开：交界把手（骑跨面板与清单区边界），类挂 .layout、状态落 localStorage
+//（CSS 按 761px+ 生效，手机端把手不显示）
+$('#btn-rail-handle').addEventListener('click', () => {
+  const off = layoutEl.classList.toggle('rail-off');
+  off ? localStorage.setItem(RAIL_KEY, '1') : localStorage.removeItem(RAIL_KEY);
+});
+$('#btn-mem-handle').addEventListener('click', () => {
+  const off = layoutEl.classList.toggle('mem-off');
+  off ? localStorage.setItem(MEM_KEY, '1') : localStorage.removeItem(MEM_KEY);
 });
 $('#drawer').addEventListener('click', async e => {
   if (e.target.closest('[data-close]')) return closeDrawer();
