@@ -49,10 +49,14 @@ function check(name, cond, detail = '') {
 
 function restoreHistory() {
   if (!historyCaptured || !HISTORY) return; // 未取到快照时不能删真实 history
-  if (originalHistory === null) {
-    if (fs.existsSync(HISTORY)) fs.unlinkSync(HISTORY);
-  } else {
-    fs.writeFileSync(HISTORY, originalHistory, 'utf8');
+  try {
+    if (originalHistory === null) {
+      if (fs.existsSync(HISTORY)) fs.unlinkSync(HISTORY);
+    } else {
+      fs.writeFileSync(HISTORY, originalHistory, 'utf8');
+    }
+  } catch (e) {
+    console.error(`清理失败：history.jsonl 未能还原（${e.message}）`);
   }
 }
 
