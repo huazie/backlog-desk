@@ -9,17 +9,20 @@
 ## 快速开始
 
 ```bash
-# 方式一：npx 直接运行（发布后可用，无需安装）
+# 方式一：npx 直接运行（无需安装）
 npx backlog-desk
 
 # 方式二：全局安装后使用 bdesk 命令（无参即可启动）
 npm i -g backlog-desk
 bdesk                 # 等价于 bdesk start
+
+# 方式三：不安装，直接在 backlog-desk 项目目录启动
+cd backlog-desk
+npm start                # 开发模式：数据目录 = 仓库根，配置读 config/workbench.json
+node bin/cli.js start    # 直接运行项目内 CLI：数据目录 = ~/.backlog-desk，等价于 bdesk start
 ```
 
 浏览器打开 `http://127.0.0.1:8787`。默认只监听 `127.0.0.1`，不对外暴露；关闭终端即停止。
-
-> 包尚未发布到 npm 时，上述两种方式都不可用：本机请走「本机开发」的 `npm start`，或在仓库根执行 `npm link` 后用 `bdesk`。
 
 首次使用建议先生成用户态配置（默认落 `~/.backlog-desk/`）；不生成也能启动，只是项目列表为空：
 

@@ -9,17 +9,20 @@ A zero-dependency local workbench that reads the backlog files in each project's
 ## Quick Start
 
 ```bash
-# Option 1: run directly with npx (available once published, no installation needed)
+# Option 1: run directly with npx (no installation needed)
 npx backlog-desk
 
 # Option 2: install globally and use the bdesk command (starts with no arguments)
 npm i -g backlog-desk
 bdesk                 # equivalent to bdesk start
+
+# Option 3: run without installing, directly inside the backlog-desk project directory
+cd backlog-desk
+npm start                # dev mode: data directory = repo root, config read from config/workbench.json
+node bin/cli.js start    # run the project's CLI directly: data directory = ~/.backlog-desk, equivalent to bdesk start
 ```
 
 Open `http://127.0.0.1:8787` in your browser. By default it only listens on `127.0.0.1` and is never exposed externally; it stops when the terminal closes.
-
-> If the package has not yet been published to npm, neither of the two options above is available: on this machine use `npm start` from "Local Development", or run `npm link` at the repository root and then use `bdesk`.
 
 For first use it is recommended to generate the user-level config first (defaults to `~/.backlog-desk/`); it also starts without it, but the project list will be empty:
 
