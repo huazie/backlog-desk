@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// 可移植回归入口：临时目录造 fixture → 自启隔离服务 → 跑三套脚本 → 无论成败都清理。
+// 可移植回归入口：临时目录造 fixture → 自启隔离服务 → 跑四套脚本 → 无论成败都清理。
 // npm test 走这里；npm run test:local 保留「手动起服务 + 真实项目」的本机验收语义。
 
 const fs = require('fs');
