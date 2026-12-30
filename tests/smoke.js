@@ -311,6 +311,16 @@ async function mtimeOf(id) {
       while (Date.now() < deadline && !exited(child)) await new Promise(res => setTimeout(res, 100));
       return exited(child);
     };
+    // 不能用 spawnSync：它会阻塞父进程事件循环，POSIX 下已退出的服务子进程无法被及时 wait 掉，
+    // 会残留在 zombie 状态让 stop 误判仍在运行
+    const runCli = args => new Promise(resolve => {
+      const c = spawn(process.execPath, [cli, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      c.stdout.on('data', d => { stdout += d; });
+      c.stderr.on('data', d => { stderr += d; });
+      c.once('close', status => resolve({ status, stdout, stderr }));
+    });
     const stopHome = fs.mkdtempSync(path.join(os.tmpdir(), 'bdesk-stop-'));
     let child = null;
     try {
@@ -323,13 +333,13 @@ async function mtimeOf(id) {
         !!info && info.pid === child.pid && info.port === port,
         info ? JSON.stringify(info) : '缺少 bdesk.pid');
 
-      let p = spawnSync(process.execPath, [cli, 'stop', '--data-dir', stopHome], { encoding: 'utf8' });
+      let p = await runCli(['stop', '--data-dir', stopHome]);
       const stopped = await waitExit(child);
       check('TC-040 bdesk stop 按 PID 文件停止并清理 PID 文件',
         p.status === 0 && /已停止 bdesk/.test(p.stdout) && stopped && !fs.existsSync(pidFile),
         (p.stdout || p.stderr || '').trim());
 
-      p = spawnSync(process.execPath, [cli, 'stop', '--data-dir', stopHome], { encoding: 'utf8' });
+      p = await runCli(['stop', '--data-dir', stopHome]);
       check('TC-041 未运行时 stop 提示未在运行且不误停其他实例',
         p.status === 0 && /未在运行/.test(p.stdout), (p.stdout || p.stderr || '').trim());
 
@@ -337,7 +347,7 @@ async function mtimeOf(id) {
       child = spawn(process.execPath, [cli, 'start', '--data-dir', stopHome, '--port', String(port)], { stdio: 'ignore' });
       await waitSrv(port, child, stopHome);
       fs.rmSync(pidFile, { force: true });
-      p = spawnSync(process.execPath, [cli, 'stop', '--port', String(port), '--data-dir', stopHome], { encoding: 'utf8' });
+      p = await runCli(['stop', '--port', String(port), '--data-dir', stopHome]);
       const stoppedByPort = await waitExit(child);
       check('TC-042 bdesk stop --port 按监听端口定位并停止',
         p.status === 0 && /已停止 bdesk/.test(p.stdout) && stoppedByPort,

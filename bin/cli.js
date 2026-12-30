@@ -172,8 +172,19 @@ function cmdDemo() {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function pidAlive(pid) {
-  try { process.kill(pid, 0); return true; }
-  catch (e) { return e.code === 'EPERM'; }
+  try { process.kill(pid, 0); } catch (e) { return e.code === 'EPERM'; }
+  // Linux 下父进程暂时阻塞未 wait 时，已退出子进程会短暂成为 zombie，kill(pid, 0) 仍成功
+  if (process.platform === 'linux') {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const rparen = stat.lastIndexOf(')');
+      const state = rparen >= 0 ? stat.slice(rparen + 2, rparen + 3) : '';
+      if (state === 'Z' || state === 'X' || state === 'x') return false;
+    } catch (e) {
+      if (e.code === 'ENOENT') return false;
+    }
+  }
+  return true;
 }
 
 function runQuiet(cmd, args) {
