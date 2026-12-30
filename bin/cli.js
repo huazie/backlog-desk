@@ -2,12 +2,13 @@
 'use strict';
 
 // bdesk —— 改造清单台 · Backlog Desk 命令行入口
-// 用法：bdesk <start|init|doctor|demo|skill> [选项]
+// 用法：bdesk <start|stop|init|doctor|demo|skill> [选项]
 
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const net = require('net');
+const { spawn, execFile } = require('child_process');
 const pkg = require('../package.json');
 const srv = require('../server.js');
 
@@ -168,6 +169,190 @@ function cmdDemo() {
   }, 800);
 }
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return e.code === 'EPERM'; }
+}
+
+function runQuiet(cmd, args) {
+  return new Promise(resolve => {
+    let child;
+    try { child = spawn(cmd, args, { stdio: 'ignore', windowsHide: true }); }
+    catch (_) { resolve(null); return; }
+    child.once('error', () => resolve(null));
+    child.once('close', code => resolve(code));
+  });
+}
+
+async function waitDead(pid, timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (!pidAlive(pid)) return true;
+    await sleep(100);
+  }
+  return !pidAlive(pid);
+}
+
+function readPidFile(file) {
+  try {
+    const raw = fs.readFileSync(file, 'utf8').trim();
+    if (!raw) return null;
+    if (raw.startsWith('{')) {
+      const data = JSON.parse(raw);
+      const pid = Number(data.pid);
+      if (!Number.isInteger(pid) || pid <= 0) return null;
+      return { pid, port: Number(data.port) || null };
+    }
+    const pid = Number(raw);
+    return Number.isInteger(pid) && pid > 0 ? { pid, port: null } : null;
+  } catch (_) { return null; }
+}
+
+// 按监听端口反查进程 PID：Windows 解析 netstat -ano，POSIX 依次尝试 lsof / ss
+function listenerPidByPort(port) {
+  return new Promise(resolve => {
+    if (process.platform === 'win32') {
+      execFile('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+        if (err) return resolve(null);
+        for (const line of String(stdout).split(/\r?\n/)) {
+          const cols = line.trim().split(/\s+/);
+          if (cols[0] !== 'TCP' || cols.length < 4) continue;
+          if (!cols[1].endsWith(`:${port}`)) continue;
+          if (!/^(?:0\.0\.0\.0|\[::\]):0$/.test(cols[2])) continue;
+          const pid = Number(cols[cols.length - 1]);
+          if (Number.isInteger(pid) && pid > 0) return resolve(pid);
+        }
+        resolve(null);
+      });
+      return;
+    }
+    execFile('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8' }, (err, stdout) => {
+      if (!err && String(stdout).trim()) return resolve(Number(String(stdout).trim().split(/\s+/)[0]));
+      execFile('ss', ['-ltnp', `sport = :${port}`], { encoding: 'utf8' }, (err2, out2) => {
+        if (err2) return resolve(null);
+        const m = String(out2).match(/pid=(\d+)/);
+        resolve(m ? Number(m[1]) : null);
+      });
+    });
+  });
+}
+
+async function isBdeskOnPort(port) {
+  let timer = null;
+  try {
+    const ctrl = new AbortController();
+    timer = setTimeout(() => ctrl.abort(), 1500);
+    const r = await fetch(`http://127.0.0.1:${port}/api/state`, { signal: ctrl.signal });
+    if (!r.ok) return false;
+    const d = await r.json();
+    return Array.isArray(d.projects) && typeof d.dataDir === 'string';
+  } catch (_) {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function stopProcess(pid) {
+  if (process.platform === 'win32') {
+    // taskkill 不带 /F 先尝试温和终止；无窗口的 Node 控制台进程通常会拒绝，再兜底强杀
+    const code = await runQuiet('taskkill', ['/PID', String(pid), '/T']);
+    if (code === 0) await waitDead(pid, 1500);
+    if (pidAlive(pid)) {
+      await runQuiet('taskkill', ['/PID', String(pid), '/T', '/F']);
+      await waitDead(pid, 2000);
+    }
+    return !pidAlive(pid);
+  }
+  try { process.kill(pid, 'SIGTERM'); } catch (e) { if (e.code !== 'ESRCH') return false; }
+  if (await waitDead(pid, 5000)) return true;
+  try { process.kill(pid, 'SIGKILL'); } catch (_) { /* 已退出 */ }
+  return waitDead(pid, 2000);
+}
+
+async function cmdStop() {
+  const portOpt = opt('--port');
+  let explicitPort = null;
+  if (portOpt != null) {
+    const n = Number(portOpt);
+    if (!Number.isInteger(n) || n <= 0 || n > 65535) {
+      console.error(`无效的 --port：${portOpt}`);
+      process.exitCode = 1;
+      return;
+    }
+    explicitPort = n;
+  }
+  srv.resolvePaths(optsFromArgs());
+  const explicitDir = !!(opt('--data-dir') || process.env.BACKLOG_HOME);
+  const candidates = [srv.pidFileOf(srv._ctx.dataDir)];
+  if (!explicitDir) {
+    const local = path.resolve(process.cwd(), 'bdesk.pid');
+    if (!candidates.includes(local)) candidates.push(local);
+  }
+
+  let target = null;
+  if (explicitPort == null) {
+    for (const file of candidates) {
+      if (!fs.existsSync(file)) continue;
+      const info = readPidFile(file);
+      if (!info) {
+        console.log(`忽略无法解析的 PID 文件：${file}`);
+        continue;
+      }
+      if (info.pid === process.pid) continue;
+      if (pidAlive(info.pid)) {
+        target = { pid: info.pid, port: info.port };
+        break;
+      }
+      console.log(`清理失效的 PID 文件（进程 ${info.pid} 已不存在）：${file}`);
+      try { fs.unlinkSync(file); } catch (_) { /* 忽略 */ }
+    }
+  }
+
+  // 显式指定 --data-dir / BACKLOG_HOME 时只认该目录的 PID 文件（及显式 --port），
+  // 避免找不到 PID 时误停其他数据目录/端口上的实例
+  if (!target && (explicitPort != null || !explicitDir)) {
+    let port = explicitPort;
+    if (port == null) {
+      try { const cfg = srv.loadConfig(); port = Number(process.env.PORT || cfg.port) || 8787; }
+      catch (_) { port = Number(process.env.PORT) || 8787; }
+    }
+    const pid = await listenerPidByPort(port);
+    if (pid && pid !== process.pid && await isBdeskOnPort(port)) {
+      target = { pid, port };
+    } else if (pid && explicitPort != null) {
+      console.error(`端口 ${port} 被进程 ${pid} 占用，但无法确认是 bdesk，已拒绝停止`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  if (!target) {
+    console.log(explicitPort != null
+      ? `未找到监听端口 ${explicitPort} 的 bdesk 进程`
+      : 'bdesk 未在运行（未找到有效 PID 文件或监听进程）');
+    return;
+  }
+
+  console.log(`正在停止 bdesk（PID ${target.pid}${target.port ? `，端口 ${target.port}` : ''}）...`);
+  const ok = await stopProcess(target.pid);
+  // 被强杀时服务端来不及自清理，由 stop 兜底删除指向目标进程的 PID 文件
+  for (const file of candidates) {
+    const info = readPidFile(file);
+    if (info && info.pid === target.pid) {
+      try { fs.unlinkSync(file); } catch (_) { /* 忽略 */ }
+    }
+  }
+  if (!ok) {
+    console.error(`停止失败：进程 ${target.pid} 仍在运行`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`已停止 bdesk（PID ${target.pid}）`);
+}
+
 function cmdSkill() {
   const agent = opt('--agent') || 'workbuddy';
   const agents = skillAgents();
@@ -243,6 +428,7 @@ function usage() {
 
 用法：
   bdesk [start] [选项]     启动看板（默认命令；127.0.0.1:8787，Ctrl+C 停止）
+  bdesk stop [选项]        按数据目录 PID 文件（或 --port 监听端口）优雅停止看板
   bdesk init [选项]        生成用户态配置 ~/.backlog-desk/config.json，已存在则不覆盖
   bdesk doctor [选项]      体检：项目路径、清单文件、配置端口占用
   bdesk demo [选项]        脱敏示例复制到临时目录启动（8788，包目录只读，不碰真实记忆）
@@ -251,10 +437,10 @@ function usage() {
   bdesk --version | -v     显示版本号
 
 选项（按命令标注生效范围）：
-  --port N         start / demo：服务端口（默认 8787 / demo 8788）
+  --port N         start / demo / stop：服务端口（默认 8787 / demo 8788；stop 指定时按端口定位）
   --host H         start：绑定地址（默认 127.0.0.1）
-  --config FILE    start / doctor：指定配置文件
-  --data-dir DIR   start / init / doctor：指定数据目录
+  --config FILE    start / stop / doctor：指定配置文件
+  --data-dir DIR   start / stop / init / doctor：指定数据目录
   --from FILE      init：从既有配置导入（相对路径展开为绝对）
   --agent NAME     skill：目标 agent（默认 workbuddy；当前支持：${Object.keys(skillAgents()).join(' / ')}）
   --global         skill：安装到用户级技能目录（默认当前项目；主目录下默认落点与其重合，自动按用户级处理）
@@ -276,6 +462,7 @@ function usage() {
 
 switch (cmd) {
   case 'start': srv.start(optsFromArgs()); break;
+  case 'stop': cmdStop(); break;
   case 'init': cmdInit(); break;
   case 'doctor': cmdDoctor(); break;
   case 'demo': cmdDemo(); break;

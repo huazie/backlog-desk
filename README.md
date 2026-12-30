@@ -30,6 +30,7 @@ node bin/cli.js start    # 直接运行项目内 CLI：数据目录 = ~/.backlog
 bdesk init                         # 生成空配置模板，之后在页面「项目配置」中登记项目
 bdesk init --from ./我的配置.json   # 从既有配置导入
 bdesk doctor                       # 体检：项目路径、清单文件、配置端口占用
+bdesk stop                         # 按数据目录的 PID 文件优雅停止看板（也可加 --port 按监听端口定位）
 bdesk demo                         # 示例复制到临时目录启动（8788），包内 demo/ 只读
 bdesk skill                        # 按 agent（默认 workbuddy）安装协作约定 skill 到当前项目，Agent 会话自动加载
 ```
@@ -38,7 +39,8 @@ bdesk skill                        # 按 agent（默认 workbuddy）安装协作
 
 | 命令 | 作用 |
 |---|---|
-| `bdesk [start]` | 启动看板（默认命令；`127.0.0.1:8787`，`Ctrl+C` 停止） |
+| `bdesk [start]` | 启动看板（默认命令；`127.0.0.1:8787`，`Ctrl+C` 停止）；启动后在数据目录写入 `bdesk.pid` |
+| `bdesk stop` | 停止看板：优先按数据目录的 `bdesk.pid` 定位进程优雅停止（`--port N` 可按监听端口定位；Windows `taskkill /T`，POSIX `SIGTERM` 超时补 `SIGKILL`）；未运行直接提示 |
 | `bdesk init` | 生成用户态配置，已存在则不覆盖 |
 | `bdesk doctor` | 体检：项目路径、清单文件、配置端口占用 |
 | `bdesk demo` | 脱敏示例复制到临时目录启动（8788，包目录只读，不碰真实记忆） |
@@ -70,10 +72,10 @@ bdesk skill                        # 按 agent（默认 workbuddy）安装协作
 
 | 选项 | 说明 |
 |---|---|
-| `--port N` | `start` / `demo` 的端口（默认 8787 / demo 8788；优先级 `--port` > `PORT` > 配置 `port`） |
+| `--port N` | `start` / `demo` 的端口（默认 8787 / demo 8788；优先级 `--port` > `PORT` > 配置 `port`）；`stop` 指定时按该监听端口定位进程 |
 | `--host H` | `start` 的绑定地址（默认 `127.0.0.1`；端口来自 `PORT` 且未传 `--host` 时默认 `0.0.0.0`） |
-| `--config FILE` | 指定配置文件（`start` / `doctor`） |
-| `--data-dir DIR` | 指定数据目录（`start` / `init` / `doctor`；默认 `~/.backlog-desk/`，也可用 `BACKLOG_HOME` 环境变量） |
+| `--config FILE` | 指定配置文件（`start` / `stop` / `doctor`） |
+| `--data-dir DIR` | 指定数据目录（`start` / `stop` / `init` / `doctor`；默认 `~/.backlog-desk/`，也可用 `BACKLOG_HOME` 环境变量） |
 | `--from FILE` | `init`：从既有配置导入（相对项目路径会按当前目录展开成绝对路径） |
 | `--force` | `init`：覆盖已存在的配置 |
 | `--help` / `-h` | 显示完整帮助 |
@@ -88,7 +90,7 @@ bdesk skill                        # 按 agent（默认 workbuddy）安装协作
 ## 数据与隐私
 
 - **唯一权威源永远是各项目自己的记忆文件**（`改造清单.md` 标记区块），不复制、不集中存储。
-- 全局安装的 `bdesk` 不写包目录：运行态产物（配置副本、`history.jsonl`、写前备份）统一落 `~/.backlog-desk/`；`npm start` 开发模式改落仓库根；`bdesk demo` 把示例复制进系统临时目录后再校准，同样不写包目录。
+- 全局安装的 `bdesk` 不写包目录：运行态产物（配置副本、`history.jsonl`、写前备份、启动时写入并在退出时清理的 `bdesk.pid`）统一落 `~/.backlog-desk/`；`npm start` 开发模式改落仓库根；`bdesk demo` 把示例复制进系统临时目录后再校准，同样不写包目录。
 - 包内 `demo/` 为脱敏虚构示例，仅供演示；npm 发布包不含任何真实项目记忆。
 
 ## 清单文件格式

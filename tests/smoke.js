@@ -283,6 +283,71 @@ async function mtimeOf(id) {
     fs.rmSync(tmpSkills, { recursive: true, force: true });
   }
 
+  // ---- bdesk stop（#104）：start 落 PID 文件，stop 按 PID 文件或监听端口停止 ----
+  {
+    const { spawn } = require('child_process');
+    const freePort = () => new Promise(res => {
+      const s = net.createServer();
+      s.once('error', () => res(0));
+      s.once('listening', () => { const p = s.address().port; s.close(() => res(p)); });
+      s.listen(0, '127.0.0.1');
+    });
+    const exited = c => c.exitCode !== null || c.signalCode !== null;
+    const waitSrv = async (port, child, home) => {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        if (exited(child)) throw new Error('stop 验证服务提前退出');
+        try {
+          const r = await fetch(`http://127.0.0.1:${port}/api/state`);
+          const d = await r.json();
+          if (r.ok && d.dataDir && path.resolve(d.dataDir) === path.resolve(home)) return;
+        } catch (_) { /* 未就绪 */ }
+        await new Promise(res => setTimeout(res, 100));
+      }
+      throw new Error('stop 验证服务 8s 内未就绪');
+    };
+    const waitExit = async (child, ms = 5000) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline && !exited(child)) await new Promise(res => setTimeout(res, 100));
+      return exited(child);
+    };
+    const stopHome = fs.mkdtempSync(path.join(os.tmpdir(), 'bdesk-stop-'));
+    let child = null;
+    try {
+      const port = await freePort();
+      const pidFile = path.join(stopHome, 'bdesk.pid');
+      child = spawn(process.execPath, [cli, 'start', '--data-dir', stopHome, '--port', String(port)], { stdio: 'ignore' });
+      await waitSrv(port, child, stopHome);
+      const info = fs.existsSync(pidFile) ? JSON.parse(fs.readFileSync(pidFile, 'utf8')) : null;
+      check('TC-039 start 在数据目录写入 bdesk.pid',
+        !!info && info.pid === child.pid && info.port === port,
+        info ? JSON.stringify(info) : '缺少 bdesk.pid');
+
+      let p = spawnSync(process.execPath, [cli, 'stop', '--data-dir', stopHome], { encoding: 'utf8' });
+      const stopped = await waitExit(child);
+      check('TC-040 bdesk stop 按 PID 文件停止并清理 PID 文件',
+        p.status === 0 && /已停止 bdesk/.test(p.stdout) && stopped && !fs.existsSync(pidFile),
+        (p.stdout || p.stderr || '').trim());
+
+      p = spawnSync(process.execPath, [cli, 'stop', '--data-dir', stopHome], { encoding: 'utf8' });
+      check('TC-041 未运行时 stop 提示未在运行且不误停其他实例',
+        p.status === 0 && /未在运行/.test(p.stdout), (p.stdout || p.stderr || '').trim());
+
+      // 模拟无 PID 文件的旧实例：按 --port 查监听进程停止
+      child = spawn(process.execPath, [cli, 'start', '--data-dir', stopHome, '--port', String(port)], { stdio: 'ignore' });
+      await waitSrv(port, child, stopHome);
+      fs.rmSync(pidFile, { force: true });
+      p = spawnSync(process.execPath, [cli, 'stop', '--port', String(port), '--data-dir', stopHome], { encoding: 'utf8' });
+      const stoppedByPort = await waitExit(child);
+      check('TC-042 bdesk stop --port 按监听端口定位并停止',
+        p.status === 0 && /已停止 bdesk/.test(p.stdout) && stoppedByPort,
+        (p.stdout || p.stderr || '').trim());
+    } finally {
+      if (child && !exited(child)) child.kill();
+      fs.rmSync(stopHome, { recursive: true, force: true });
+    }
+  }
+
   // ---- 任务卡派发引擎（#9）：自动派发 / 失败回退 / 超时强杀 / 单飞排队 ----
   // 用 node -e 充当跨平台假 Agent CLI；argv[1] = {{PROMPT_FILE}} 展开后的临时 prompt 文件路径
   const wait = ms => new Promise(r => setTimeout(r, ms));

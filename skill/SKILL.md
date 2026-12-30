@@ -123,6 +123,7 @@ Agent 每次在清单落行 / 改行后，必须立即自检，全部通过才�
 | `bdesk`（无参） | 启动看板 `127.0.0.1:8787`，等价 `bdesk start` |
 | `bdesk init` | 生成用户态配置 `~/.backlog-desk/config.json`（`--from FILE` 导入、`--force` 覆盖） |
 | `bdesk doctor` | 体检：项目路径、清单文件、配置端口占用 |
+| `bdesk stop` | 按数据目录 `bdesk.pid`（或 `--port` 监听端口）优雅停止看板 |
 | `bdesk demo` | 脱敏示例复制到临时目录启动（8788），不碰真实记忆 |
 | `bdesk skill` | 安装本协作约定 skill：项目级 `{{SKILLS_DIR}}/bdesk-collab/`；`--global` 装用户级 `{{HOME_SKILLS_DIR}}/bdesk-collab/`；`--force` 覆盖 |
 | `bdesk help` | 完整帮助（等价 `-h` / `--help`） |

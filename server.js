@@ -18,6 +18,7 @@ const USER_DATA_DIR = path.join(os.homedir(), '.backlog-desk');
 const ctx = { dataDir: null, configFile: null };
 const historyFile = () => path.join(ctx.dataDir, 'history.jsonl');
 const backupDirOf = id => path.join(ctx.dataDir, 'backups', id);
+const pidFileOf = dataDir => path.join(dataDir, 'bdesk.pid');
 
 const expandHome = v => {
   const s = String(v);
@@ -1400,6 +1401,39 @@ const server = http.createServer(async (req, res) => {
 
 server.requestTimeout = 0;
 
+let ownedPidFile = null;
+let shuttingDown = false;
+
+function writePidFile(port, host) {
+  try {
+    fs.mkdirSync(ctx.dataDir, { recursive: true });
+    const file = pidFileOf(ctx.dataDir);
+    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, port, host, startedAt: new Date().toISOString() }) + '\n', 'utf8');
+    ownedPidFile = file;
+  } catch (e) {
+    console.error(`写入 PID 文件失败（不影响服务运行）：${e.message}`);
+  }
+}
+
+function cleanupPidFile() {
+  if (!ownedPidFile) return;
+  try {
+    const info = JSON.parse(fs.readFileSync(ownedPidFile, 'utf8'));
+    if (Number(info.pid) === process.pid) fs.unlinkSync(ownedPidFile);
+  } catch (_) { /* 已被清理或覆盖 */ }
+  ownedPidFile = null;
+}
+
+function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  cleanupPidFile();
+  for (const { child } of runningDispatch.values()) killTree(child);
+  server.close(() => process.exit(0));
+  if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+  setTimeout(() => process.exit(0), 500).unref();
+}
+
 function start(opts = {}) {
   resolvePaths(opts);
   const cfg = loadConfig();
@@ -1427,8 +1461,11 @@ function start(opts = {}) {
   server.listen(port, host, () => {
     const show = host === '0.0.0.0' ? '127.0.0.1' : host;
     console.log(`改造清单台（Backlog Desk）已启动：http://${show}:${port}`);
-    // 启动链路纯只读：数据目录在首次写操作（保存配置/任务卡/备份）或 bdesk init 时才落盘，
-    // 缺席时明说，避免新用户对着横幅里不存在的路径困惑
+    writePidFile(port, host);
+    process.once('exit', cleanupPidFile);
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
+    // 启动时只在数据目录写 bdesk.pid；其余运行态文件仍等首次写操作或 bdesk init 才落盘
     const dirReady = fs.existsSync(ctx.dataDir);
     console.log(`数据目录：${ctx.dataDir}${dirReady ? '' : '（尚未创建：运行 bdesk init 或在页面保存配置后生成）'}`);
     console.log(`自动跟踪 ${watchers.size} 个记忆目录`);
@@ -1438,4 +1475,4 @@ function start(opts = {}) {
 
 if (require.main === module) start();
 
-module.exports = { start, loadConfig, saveConfig, validateConfig, resolvePaths, expandHome, _ctx: ctx };
+module.exports = { start, loadConfig, saveConfig, validateConfig, resolvePaths, expandHome, pidFileOf, _ctx: ctx };

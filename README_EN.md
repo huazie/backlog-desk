@@ -30,6 +30,7 @@ For first use it is recommended to generate the user-level config first (default
 bdesk init                         # generate an empty config template, then register projects in the "Project Config" page
 bdesk init --from ./my-config.json # import from an existing config
 bdesk doctor                       # health check: project paths, backlog files, config and port conflicts
+bdesk stop                         # gracefully stop the desk via the data directory's PID file (or locate by --port)
 bdesk demo                         # copy the sanitized example to a temp directory and start (8788); demo/ inside the package is read-only
 bdesk skill                        # install the collaboration convention skill for the current project by agent (default workbuddy); Agent sessions load it automatically
 ```
@@ -38,7 +39,8 @@ bdesk skill                        # install the collaboration convention skill 
 
 | Command | Description |
 |---|---|
-| `bdesk [start]` | Start the workbench (default command; `127.0.0.1:8787`, `Ctrl+C` to stop) |
+| `bdesk [start]` | Start the workbench (default command; `127.0.0.1:8787`, `Ctrl+C` to stop); writes `bdesk.pid` into the data directory on startup |
+| `bdesk stop` | Stop the workbench: prefers the data directory's `bdesk.pid` for a graceful stop (`--port N` can locate it by listening port; Windows uses `taskkill /T`, POSIX sends `SIGTERM` then `SIGKILL` on timeout); reports if it is not running |
 | `bdesk init` | Generate user-level config; does not overwrite an existing one |
 | `bdesk doctor` | Health check: project paths, backlog files, config and port conflicts |
 | `bdesk demo` | Copy the sanitized example to a temp directory and start (8788, package directory read-only, real memories untouched) |
@@ -70,10 +72,10 @@ bdesk skill                        # install the collaboration convention skill 
 
 | Option | Description |
 |---|---|
-| `--port N` | Port for `start` / `demo` (default 8787 / demo 8788; precedence `--port` > `PORT` > config `port`) |
+| `--port N` | Port for `start` / `demo` (default 8787 / demo 8788; precedence `--port` > `PORT` > config `port`); for `stop`, locates the process listening on that port |
 | `--host H` | Bind address for `start` (default `127.0.0.1`; when the port comes from `PORT` and `--host` is not passed, defaults to `0.0.0.0`) |
-| `--config FILE` | Specify the config file (`start` / `doctor`) |
-| `--data-dir DIR` | Specify the data directory (`start` / `init` / `doctor`; defaults to `~/.backlog-desk/`, also settable via the `BACKLOG_HOME` env var) |
+| `--config FILE` | Specify the config file (`start` / `stop` / `doctor`) |
+| `--data-dir DIR` | Specify the data directory (`start` / `stop` / `init` / `doctor`; defaults to `~/.backlog-desk/`, also settable via the `BACKLOG_HOME` env var) |
 | `--from FILE` | `init`: import from an existing config (relative project paths are expanded to absolute paths based on the current directory) |
 | `--force` | `init`: overwrite an existing config |
 | `--help` / `-h` | Show full help |
@@ -88,7 +90,7 @@ The full command-line reference is always available via `bdesk help`.
 ## Data & Privacy
 
 - **The single source of truth is always each project's own memory files** (the marked block in `改造清单.md`); nothing is copied or stored centrally.
-- A globally installed `bdesk` never writes to the package directory: runtime artifacts (config copies, `history.jsonl`, pre-write backups) all land in `~/.backlog-desk/`; `npm start` dev mode writes to the repository root instead; `bdesk demo` copies the example into the system temp directory before calibrating, likewise never writing to the package directory.
+- A globally installed `bdesk` never writes to the package directory: runtime artifacts (config copies, `history.jsonl`, pre-write backups, and the `bdesk.pid` written on startup and removed on exit) all land in `~/.backlog-desk/`; `npm start` dev mode writes to the repository root instead; `bdesk demo` copies the example into the system temp directory before calibrating, likewise never writing to the package directory.
 - `demo/` inside the package is a sanitized fictional example for demonstration only; the npm package contains no real project memories.
 
 ## Backlog File Format
