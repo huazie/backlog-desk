@@ -50,6 +50,18 @@
       "dailyPattern": "^\\d{4}-\\d{2}-\\d{2}\\.md$",
       "dailyFile": "{date}.md",
       "dispatchCommand": ""
+    },
+    "dsh": {
+      "label": "DeepSeek Harness",
+      "skillDir": ".dsh",
+      "memoryDir": "",
+      "memoryHint": "项目记忆目录位于用户级 ~/.dsh/sessions/<项目key>/（项目 key 由项目路径编码生成：盘符冒号与路径分隔符替换为连字符，前后各加 --，如 E:\\fleaworkspace\\backlog-desk → --E-fleaworkspace-backlog-desk--），memoryDir 留空、memoryRoot 直指该目录；协作约定 skill 安装在项目根 .dsh/skills/（个人级 ~/.dsh/skills/）；演示态 dispatchCommand 留空、不支持自动派发",
+      "backlogFile": "改造清单.md",
+      "contextFiles": ["MEMORY.md", "USER.md", "SOUL.md", "vault.md", "preferences.md"],
+      "syncFile": "MEMORY.md",
+      "dailyPattern": "^\\d{4}-\\d{2}-\\d{2}\\.md$",
+      "dailyFile": "{date}.md",
+      "dispatchCommand": ""
     }
   },
   "projects": [
@@ -92,6 +104,14 @@
       "memoryRoot": "~/.codeartsdoer/memory/-demo-projects-sample-codearts",
       "agent": "codearts",
       "dailyFiles": ["2026-11-13.md"]
+    },
+    {
+      "id": "sample-dsh",
+      "name": "sample-dsh 实验追踪示例",
+      "projectRoot": "{{DEMO}}/sample-dsh",
+      "memoryRoot": "~/.dsh/sessions/--demo-projects-sample-dsh--",
+      "agent": "dsh",
+      "dailyFiles": ["2026-11-14.md"]
     }
   ]
 }
