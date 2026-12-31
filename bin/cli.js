@@ -365,73 +365,134 @@ async function cmdStop() {
 }
 
 function cmdSkill() {
-  const agent = opt('--agent') || 'workbuddy';
+  // 选项白名单校验：避免单横线笔误（如 -all）被静默忽略后按默认 workbuddy 执行
+  const valueOpts = new Set(['--agent', '--dir']);
+  const flagOpts = new Set(['--all', '--global', '--uninstall', '--force']);
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i];
+    if (valueOpts.has(a)) { i++; continue; }
+    if (flagOpts.has(a)) continue;
+    if (a.startsWith('-')) {
+      const hint = a === '-all' ? '（是否想输入 --all？）' : '';
+      console.error(`未知选项：${a}${hint}；bdesk skill 支持：--agent NAME、--all、--global、--dir DIR、--force、--uninstall`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  const all = args.includes('--all');
+  if (all && args.includes('--agent')) {
+    console.error('--all 与 --agent 不能同时使用（--all 批量处理全部声明 skillDir 的适配器，--agent 指定单个适配器）');
+    process.exitCode = 1;
+    return;
+  }
   const agents = skillAgents();
-  const agentDir = agents[agent];
-  if (!agentDir) {
-    console.error(`暂不支持的 agent：${agent}（当前支持：${Object.keys(agents).join(' / ')}）`);
-    process.exitCode = 1;
-    return;
-  }
-  if (!agentDir.skillDir) {
-    console.error(`适配器 ${agent} 未声明 skillDir（技能根目录名，如 .claude），暂不支持 skill 安装`);
-    process.exitCode = 1;
-    return;
-  }
-  // 模板分层：根目录 skill/SKILL.md 是通用模板（所有 agent 共用）；
-  // skill/<agent>/SKILL.md 是该 agent 的定制版，存在则整份覆盖，没有就回落通用版
-  const agentTpl = path.join(__dirname, '..', 'skill', agent, 'SKILL.md');
-  const src = fs.existsSync(agentTpl)
-    ? agentTpl
-    : path.join(__dirname, '..', 'skill', 'SKILL.md');
-  if (!fs.existsSync(src)) {
-    console.error(`缺少 skill 模板：${src}（安装包可能不完整，请重装 backlog-desk）`);
-    process.exitCode = 1;
-    return;
-  }
-  // 默认装当前项目（项目级技能目录），--global 装用户级，--dir 供自定义 / 测试；
   // cwd 是主目录时「项目级」路径恰好与用户级重合——显式按用户级处理并如实提示，不靠巧合
   const atHome = process.cwd() === os.homedir();
   const asGlobal = args.includes('--global') || (!opt('--dir') && atHome);
-  const base = asGlobal
-    ? path.join(os.homedir(), agentDir.skillDir, 'skills')
-    : path.resolve(opt('--dir') || path.join(process.cwd(), agentDir.skillDir, 'skills'));
-  const skillRoot = path.join(base, 'bdesk-collab');
-  // --uninstall 卸载：只删 bdesk-collab 目录本身，不碰技能根目录下的其他技能
-  if (args.includes('--uninstall')) {
-    if (!fs.existsSync(skillRoot)) {
-      console.log(`未安装 ${agent} 的 bdesk-collab skill：${skillRoot}`);
+  const dirOpt = opt('--dir');
+
+  // 单个适配器的卸载 / 安装流程；--all 时按同一逻辑逐 agent 调用
+  const applyAgent = (agent, agentDir) => {
+    // 模板分层：根目录 skill/SKILL.md 是通用模板（所有 agent 共用）；
+    // skill/<agent>/SKILL.md 是该 agent 的定制版，存在则整份覆盖，没有就回落通用版
+    const agentTpl = path.join(__dirname, '..', 'skill', agent, 'SKILL.md');
+    const src = fs.existsSync(agentTpl)
+      ? agentTpl
+      : path.join(__dirname, '..', 'skill', 'SKILL.md');
+    if (!fs.existsSync(src)) {
+      console.error(`缺少 skill 模板：${src}（安装包可能不完整，请重装 backlog-desk）`);
+      return 'failed';
+    }
+    // 默认装当前项目（项目级技能目录），--global 装用户级，--dir 供自定义 / 测试。
+    // --dir 语义：单 agent 直接落到 --dir/bdesk-collab；--all 把 --dir 当父目录，
+    // 逐 agent 落 --dir/<skillDir>/skills/bdesk-collab，避免多个 agent 互相覆盖
+    const base = asGlobal
+      ? path.join(os.homedir(), agentDir.skillDir, 'skills')
+      : dirOpt
+        ? (all ? path.resolve(dirOpt, agentDir.skillDir, 'skills') : path.resolve(dirOpt))
+        : path.join(process.cwd(), agentDir.skillDir, 'skills');
+    const skillRoot = path.join(base, 'bdesk-collab');
+    // --uninstall 卸载：只删 bdesk-collab 目录本身，不碰技能根目录下的其他技能
+    if (args.includes('--uninstall')) {
+      if (!fs.existsSync(skillRoot)) {
+        console.log(`未安装 ${agent} 的 bdesk-collab skill：${skillRoot}`);
+        return 'absent';
+      }
+      fs.rmSync(skillRoot, { recursive: true, force: true });
+      console.log(`已卸载 ${agent} 的 bdesk-collab skill：${skillRoot}`);
+      return 'uninstalled';
+    }
+    const dest = path.join(skillRoot, 'SKILL.md');
+    if (fs.existsSync(dest) && !args.includes('--force')) {
+      console.log(`已存在 ${dest}，未覆盖（加 --force 可覆盖）`);
+      return 'skipped';
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    // 占位符按 agent 注入：通用模板 skill/SKILL.md 不写死任何 agent 的路径；
+    // split/join 而非正则 replace，路径含 $& 等字符也不会被误展开。
+    // 注入文本取适配器的 memoryHint（说明文本，用于记忆路径不固定的适配器），否则用 memoryDir
+    const memDirText = agentDir.memoryHint || agentDir.memoryDir
+      || '由项目配置的 memoryRoot 指定（该适配器无固定记忆目录）';
+    const text = fs.readFileSync(src, 'utf8')
+      .split('{{AGENT}}').join(agent)
+      .split('{{SKILLS_DIR}}').join(`${agentDir.skillDir}/skills`)
+      .split('{{HOME_SKILLS_DIR}}').join(`~/${agentDir.skillDir}/skills`)
+      .split('{{MEMORY_DIR}}').join(memDirText);
+    fs.writeFileSync(dest, text, 'utf8');
+    console.log(`已安装 ${agent} 的 bdesk-collab skill：${dest}`);
+    return 'installed';
+  };
+
+  if (!all) {
+    const agent = opt('--agent') || 'workbuddy';
+    const agentDir = agents[agent];
+    if (!agentDir) {
+      console.error(`暂不支持的 agent：${agent}（当前支持：${Object.keys(agents).join(' / ')}）`);
+      process.exitCode = 1;
       return;
     }
-    fs.rmSync(skillRoot, { recursive: true, force: true });
-    console.log(`已卸载 ${agent} 的 bdesk-collab skill：${skillRoot}`);
+    if (!agentDir.skillDir) {
+      console.error(`适配器 ${agent} 未声明 skillDir（技能根目录名，如 .claude），暂不支持 skill 安装`);
+      process.exitCode = 1;
+      return;
+    }
+    const outcome = applyAgent(agent, agentDir);
+    if (outcome !== 'installed') return;
+    console.log(asGlobal
+      ? (args.includes('--global')
+        ? '生效范围：用户级技能目录，对该 agent 的所有项目生效。'
+        : '生效范围：用户级技能目录，对该 agent 的所有项目生效（当前目录即主目录，默认项目级落点与其重合，建议显式加 --global）。')
+      : dirOpt
+        ? '生效范围：指定的安装目录（--dir）。'
+        : `生效范围：当前项目的项目级技能目录（${agentDir.skillDir}/skills/）。`);
     return;
   }
-  const dest = path.join(skillRoot, 'SKILL.md');
-  if (fs.existsSync(dest) && !args.includes('--force')) {
-    console.log(`已存在 ${dest}，未覆盖（加 --force 可覆盖）`);
+
+  // --all：批量处理所有声明 skillDir 的适配器（未声明 skillDir 的跳过）
+  const eligible = Object.entries(agents).filter(([, a]) => a && a.skillDir);
+  if (!eligible.length) {
+    console.error('没有声明 skillDir 的适配器，无法批量处理 skill');
+    process.exitCode = 1;
     return;
   }
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  // 占位符按 agent 注入：通用模板 skill/SKILL.md 不写死任何 agent 的路径；
-  // split/join 而非正则 replace，路径含 $& 等字符也不会被误展开。
-  // 注入文本取适配器的 memoryHint（说明文本，用于记忆路径不固定的适配器），否则用 memoryDir
-  const memDirText = agentDir.memoryHint || agentDir.memoryDir
-    || '由项目配置的 memoryRoot 指定（该适配器无固定记忆目录）';
-  const text = fs.readFileSync(src, 'utf8')
-    .split('{{AGENT}}').join(agent)
-    .split('{{SKILLS_DIR}}').join(`${agentDir.skillDir}/skills`)
-    .split('{{HOME_SKILLS_DIR}}').join(`~/${agentDir.skillDir}/skills`)
-    .split('{{MEMORY_DIR}}').join(memDirText);
-  fs.writeFileSync(dest, text, 'utf8');
-  console.log(`已安装 ${agent} 的 bdesk-collab skill：${dest}`);
+  const counts = { installed: 0, skipped: 0, uninstalled: 0, absent: 0, failed: 0 };
+  for (const [name, agentDir] of eligible) {
+    const r = applyAgent(name, agentDir);
+    counts[r] = (counts[r] || 0) + 1;
+    if (r === 'failed') process.exitCode = 1;
+  }
+  if (args.includes('--uninstall')) {
+    console.log(`批量卸载完成：已卸载 ${counts.uninstalled} 个，未安装 ${counts.absent} 个${counts.failed ? `，失败 ${counts.failed} 个` : ''}`);
+  } else {
+    console.log(`批量安装完成：已安装 ${counts.installed} 个，跳过 ${counts.skipped} 个${counts.failed ? `，失败 ${counts.failed} 个` : ''}`);
+  }
   console.log(asGlobal
     ? (args.includes('--global')
-      ? '生效范围：用户级技能目录，对该 agent 的所有项目生效。'
-      : '生效范围：用户级技能目录，对该 agent 的所有项目生效（当前目录即主目录，默认项目级落点与其重合，建议显式加 --global）。')
-    : opt('--dir')
-      ? '生效范围：指定的安装目录（--dir）。'
-      : `生效范围：当前项目的项目级技能目录（${agentDir.skillDir}/skills/）。`);
+      ? '生效范围：用户级技能目录，对全部已接入 agent 的所有项目生效。'
+      : '生效范围：用户级技能目录，对全部已接入 agent 的所有项目生效（当前目录即主目录，默认项目级落点与其重合，建议显式加 --global）。')
+    : dirOpt
+      ? '生效范围：指定的安装目录（--dir 作为父目录，逐 agent 落点 <DIR>/<skillDir>/skills/bdesk-collab/）。'
+      : '生效范围：当前项目的项目级技能目录（各 agent 的 <skillDir>/skills/）。');
 }
 
 function usage() {
@@ -443,7 +504,7 @@ function usage() {
   bdesk init [选项]        生成用户态配置 ~/.backlog-desk/config.json，已存在则不覆盖
   bdesk doctor [选项]      体检：项目路径、清单文件、配置端口占用
   bdesk demo [选项]        脱敏示例复制到临时目录启动（8788，包目录只读，不碰真实记忆）
-  bdesk skill [选项]       按 agent 安装「改造清单协作约定」skill（支持：${Object.keys(skillAgents()).join(' / ')}）；更新用户级副本推荐 bdesk skill --force --global；--uninstall 卸载
+  bdesk skill [选项]       按 agent 安装「改造清单协作约定」skill（支持：${Object.keys(skillAgents()).join(' / ')}）；--all 一次安装/卸载全部已接入 agent；更新用户级副本推荐 bdesk skill --force --global；--uninstall 卸载
   bdesk help               显示本帮助（等价 -h / --help）
   bdesk --version | -v     显示版本号
 
@@ -454,9 +515,10 @@ function usage() {
   --data-dir DIR   start / stop / init / doctor：指定数据目录
   --from FILE      init：从既有配置导入（相对路径展开为绝对）
   --agent NAME     skill：目标 agent（默认 workbuddy；当前支持：${Object.keys(skillAgents()).join(' / ')}）
+  --all            skill：批量处理全部已声明 skillDir 的适配器（与 --agent 互斥；--dir 作为父目录，逐 agent 落 <DIR>/<skillDir>/skills/）
   --global         skill：安装到用户级技能目录（默认当前项目；主目录下默认落点与其重合，自动按用户级处理）
-  --dir DIR        skill：指定安装根目录（默认当前项目技能目录）
-  --uninstall      skill：卸载已安装的 bdesk-collab skill（用 --agent / --global / --dir 定位）
+  --dir DIR        skill：指定安装根目录（单 agent 直接落 <DIR>/bdesk-collab；--all 时将 <DIR> 作为父目录）
+  --uninstall      skill：卸载已安装的 bdesk-collab skill（用 --agent / --all / --global / --dir 定位）
   --force          init / skill：覆盖已存在的配置 / skill 文件
   --help | -h      显示本帮助
   --version | -v   显示版本号

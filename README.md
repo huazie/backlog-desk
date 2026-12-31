@@ -33,6 +33,7 @@ bdesk doctor                       # 体检：项目路径、清单文件、配�
 bdesk stop                         # 按数据目录的 PID 文件优雅停止看板（也可加 --port 按监听端口定位）
 bdesk demo                         # 示例复制到临时目录启动（8788），包内 demo/ 只读
 bdesk skill                        # 按 agent（默认 workbuddy）安装协作约定 skill 到当前项目，Agent 会话自动加载
+bdesk skill --all                  # 一次安装到全部已接入 Agent 的项目级技能目录
 ```
 
 ## 命令
@@ -44,7 +45,7 @@ bdesk skill                        # 按 agent（默认 workbuddy）安装协作
 | `bdesk init` | 生成用户态配置，已存在则不覆盖 |
 | `bdesk doctor` | 体检：项目路径、清单文件、配置端口占用 |
 | `bdesk demo` | 脱敏示例复制到临时目录启动（8788，包目录只读，不碰真实记忆） |
-| `bdesk skill` | 按 agent 安装「改造清单协作约定」skill：默认 `--agent workbuddy`，装当前项目 `.workbuddy/skills/bdesk-collab/`；`--global` 装用户级 `~/.workbuddy/skills/`；`--force` 覆盖（即更新到当前模板版本）；`--uninstall` 卸载（按 `--agent` / `--global` / `--dir` 定位，只删 `bdesk-collab` 目录，不碰其他技能）。模板分层：通用版 `skill/SKILL.md` 用 `{{AGENT}}` / `{{SKILLS_DIR}}` / `{{HOME_SKILLS_DIR}}` / `{{MEMORY_DIR}}` 占位符，安装时按 agent 注入实际路径；`skill/<agent>/SKILL.md` 为可选定制覆盖 |
+| `bdesk skill` | 按 agent 安装「改造清单协作约定」skill：默认 `--agent workbuddy`，装当前项目 `.workbuddy/skills/bdesk-collab/`；`--all` 一次批量安装/卸载全部已声明 `skillDir` 的适配器（与 `--agent` 互斥；`--dir` 在 `--all` 下作为父目录，逐 agent 落 `<DIR>/<skillDir>/skills/bdesk-collab/`）；`--global` 装用户级 `~/.workbuddy/skills/`；`--force` 覆盖（即更新到当前模板版本）；`--uninstall` 卸载（按 `--agent` / `--all` / `--global` / `--dir` 定位，只删 `bdesk-collab` 目录，不碰其他技能）。模板分层：通用版 `skill/SKILL.md` 用 `{{AGENT}}` / `{{SKILLS_DIR}}` / `{{HOME_SKILLS_DIR}}` / `{{MEMORY_DIR}}` 占位符，安装时按 agent 注入实际路径；`skill/<agent>/SKILL.md` 为可选定制覆盖 |
 | `bdesk help` | 显示完整帮助（等价 `-h` / `--help`） |
 | `bdesk --version` | 显示版本号（等价 `-v`） |
 

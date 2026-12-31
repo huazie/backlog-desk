@@ -33,6 +33,7 @@ bdesk doctor                       # health check: project paths, backlog files,
 bdesk stop                         # gracefully stop the desk via the data directory's PID file (or locate by --port)
 bdesk demo                         # copy the sanitized example to a temp directory and start (8788); demo/ inside the package is read-only
 bdesk skill                        # install the collaboration convention skill for the current project by agent (default workbuddy); Agent sessions load it automatically
+bdesk skill --all                  # install to every connected Agent's project-level skills directory at once
 ```
 
 ## Commands
@@ -44,7 +45,7 @@ bdesk skill                        # install the collaboration convention skill 
 | `bdesk init` | Generate user-level config; does not overwrite an existing one |
 | `bdesk doctor` | Health check: project paths, backlog files, config and port conflicts |
 | `bdesk demo` | Copy the sanitized example to a temp directory and start (8788, package directory read-only, real memories untouched) |
-| `bdesk skill` | Install the "Backlog Collaboration Convention" skill by agent: default `--agent workbuddy`, installs to the current project's `.workbuddy/skills/bdesk-collab/`; `--global` installs to user level `~/.workbuddy/skills/`; `--force` overwrites (i.e. updates to the current template version); `--uninstall` removes it (located by `--agent` / `--global` / `--dir`, deletes only the `bdesk-collab` directory and leaves other skills untouched). Template layering: the generic `skill/SKILL.md` uses `{{AGENT}}` / `{{SKILLS_DIR}}` / `{{HOME_SKILLS_DIR}}` / `{{MEMORY_DIR}}` placeholders, injected with actual paths per agent at install time with the generic body unchanged; `skill/<agent>/SKILL.md` is an optional per-agent customized override |
+| `bdesk skill` | Install the "Backlog Collaboration Convention" skill by agent: default `--agent workbuddy`, installs to the current project's `.workbuddy/skills/bdesk-collab/`; `--all` batch-installs/uninstalls every adapter that declares `skillDir` (mutually exclusive with `--agent`; with `--all`, `--dir` acts as a parent directory and each agent lands in `<DIR>/<skillDir>/skills/bdesk-collab/`); `--global` installs to user level `~/.workbuddy/skills/`; `--force` overwrites (i.e. updates to the current template version); `--uninstall` removes it (located by `--agent` / `--all` / `--global` / `--dir`, deletes only the `bdesk-collab` directory and leaves other skills untouched). Template layering: the generic `skill/SKILL.md` uses `{{AGENT}}` / `{{SKILLS_DIR}}` / `{{HOME_SKILLS_DIR}}` / `{{MEMORY_DIR}}` placeholders, injected with actual paths per agent at install time with the generic body unchanged; `skill/<agent>/SKILL.md` is an optional per-agent customized override |
 | `bdesk help` | Show full help (equivalent to `-h` / `--help`) |
 | `bdesk --version` | Show version (equivalent to `-v`) |
 

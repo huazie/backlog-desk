@@ -125,7 +125,7 @@ Agent 每次在清单落行 / 改行后，必须立即自检，全部通过才�
 | `bdesk doctor` | 体检：项目路径、清单文件、配置端口占用 |
 | `bdesk stop` | 按数据目录 `bdesk.pid`（或 `--port` 监听端口）优雅停止看板 |
 | `bdesk demo` | 脱敏示例复制到临时目录启动（8788），不碰真实记忆 |
-| `bdesk skill` | 安装本协作约定 skill：项目级 `{{SKILLS_DIR}}/bdesk-collab/`；`--global` 装用户级 `{{HOME_SKILLS_DIR}}/bdesk-collab/`；`--force` 覆盖 |
+| `bdesk skill` | 安装本协作约定 skill：项目级 `{{SKILLS_DIR}}/bdesk-collab/`；`--global` 装用户级 `{{HOME_SKILLS_DIR}}/bdesk-collab/`；`--force` 覆盖；`--all` 批量安装/卸载全部已接入 Agent |
 | `bdesk help` | 完整帮助（等价 `-h` / `--help`） |
 
 完整字段含义与功能说明见包内 `README.md` 或 <https://github.com/huazie/backlog-desk>。

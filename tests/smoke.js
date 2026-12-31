@@ -279,6 +279,48 @@ async function mtimeOf(id) {
     });
     check('TC-035 多 agent skill 安装落点与占位符注入（claude/codex/trae/qoder/codearts/dsh）',
       multi.every(m => m.ok), multi.filter(m => !m.ok).map(m => `${m.a}: ${m.err}`).join('；'));
+
+    // TC-043~046 bdesk skill --all（#105）：批量安装 / 卸载全部已声明 skillDir 的适配器；
+    // --all 下 --dir 作为父目录，逐 agent 落 <DIR>/<skillDir>/skills/bdesk-collab/
+    {
+      const allRoot = path.join(tmpSkills, 'all');
+      const runAll = a => spawnSync(process.execPath, [cli, 'skill', '--all', '--dir', allRoot, ...a], { encoding: 'utf8' });
+      const fileOf = (a, dir) => path.join(allRoot, dir, 'skills', 'bdesk-collab', 'SKILL.md');
+      let p = runAll([]);
+      const allOk = multiAgents.map(([a, dir]) => {
+        const f = fileOf(a, dir);
+        const t = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+        return p.status === 0 && !!t && !/\{\{[A-Z_]+\}\}/.test(t) && t.includes(`（${a}）`);
+      });
+      check('TC-043 skill --all 批量安装全部已声明 skillDir 的适配器（逐 agent 落点与占位符注入）',
+        allOk.every(Boolean) && /批量安装完成/.test(p.stdout),
+        allOk.every(Boolean) ? (p.stdout.split(/\r?\n/).find(l => /批量安装完成/.test(l)) || '') : '存在未安装或占位符残留');
+
+      p = spawnSync(process.execPath, [cli, 'skill', '--all', '--agent', 'workbuddy', '--dir', allRoot], { encoding: 'utf8' });
+      check('TC-044 skill --all 与 --agent 互斥',
+        p.status === 1 && /不能同时使用/.test(p.stderr), (p.stderr || p.stdout || '').trim());
+
+      const probe = fileOf('workbuddy', '.workbuddy');
+      fs.writeFileSync(probe, 'KEEP-ME', 'utf8');
+      p = runAll([]);
+      const kept = fs.readFileSync(probe, 'utf8') === 'KEEP-ME';
+      const skipOk = p.status === 0 && /未覆盖/.test(p.stdout) && /批量安装完成：已安装 0 个/.test(p.stdout) && kept;
+      p = runAll(['--force']);
+      const forcedTxt = fs.readFileSync(probe, 'utf8');
+      const forceOk = p.status === 0 && !/KEEP-ME/.test(forcedTxt) && !/\{\{[A-Z_]+\}\}/.test(forcedTxt) && forcedTxt.includes('（workbuddy）');
+      check('TC-045 skill --all 重复安装默认跳过、--force 覆盖更新',
+        skipOk && forceOk, (p.stdout || p.stderr || '').trim());
+
+      p = runAll(['--uninstall']);
+      const gone = multiAgents.every(([a, dir]) => !fs.existsSync(path.dirname(fileOf(a, dir))));
+      check('TC-046 skill --all --uninstall 批量卸载全部适配器 skill',
+        p.status === 0 && gone && /批量卸载完成/.test(p.stdout), (p.stdout || p.stderr || '').trim());
+
+      p = spawnSync(process.execPath, [cli, 'skill', '-all', '--dir', allRoot], { encoding: 'utf8' });
+      check('TC-047 skill 单横线误写 -all 报错且不按默认 workbuddy 误装',
+        p.status === 1 && /未知选项：-all/.test(p.stderr) && /--all/.test(p.stderr) && !fs.existsSync(fileOf('workbuddy', '.workbuddy')),
+        (p.stderr || p.stdout || '').trim());
+    }
   } finally {
     fs.rmSync(tmpSkills, { recursive: true, force: true });
   }
